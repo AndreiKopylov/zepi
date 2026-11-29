@@ -265,6 +265,7 @@ export class PiSession {
         const result = await applyConfig(this.pi, this.deps.modelRuntime, this.availableModels, configId, value, this.settingsManager.getEnabledModels());
         this.availableModels = result.availableModels;
         this.modelPreferences = result.preferences;
+        if (configId === "model") this.publishUsage(true);
         return result.configOptions;
     }
     finish(turn, outcome) {

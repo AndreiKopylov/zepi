@@ -4,6 +4,17 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Removed the Zed trial upsell reset commands and hid agent review actions from the command palette.
+
+### Fixed
+
+- Toggle Thinking Mode now switches the pi thinking level when the model supports it.
+- Refresh context usage when switching the pi model without waiting for another message.
+
 ## [0.0.12] - 2026-11-28
 
 ### Added

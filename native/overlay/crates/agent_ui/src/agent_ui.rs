@@ -353,10 +353,6 @@ actions!(
         RejectOnce,
         /// Follows the agent's suggestions.
         Follow,
-        /// Resets the trial upsell notification.
-        ResetTrialUpsell,
-        /// Resets the trial end upsell notification.
-        ResetTrialEndUpsell,
         /// Re-enables the fast mode warning for every provider and model.
         ResetFastModeWarnings,
         /// Opens the "Add Context" menu in the message editor.
@@ -710,6 +706,11 @@ fn update_command_palette_filter(cx: &mut App) {
             TypeId::of::<NewTerminalThread>(),
             TypeId::of::<NewExternalAgentThread>(),
             TypeId::of::<NewNativeAgentThreadFromSummary>(),
+            TypeId::of::<Keep>(),
+            TypeId::of::<KeepAll>(),
+            TypeId::of::<Reject>(),
+            TypeId::of::<RejectAll>(),
+            TypeId::of::<UndoLastReject>(),
             TypeId::of::<zed_actions::OpenZedPredictOnboarding>(),
         ]);
     });
@@ -962,6 +963,12 @@ mod tests {
         let filter = CommandPaletteFilter::try_global(cx).unwrap();
         assert!(!filter.is_hidden(&NewThread));
         assert!(filter.is_hidden(&NewTerminalThread));
+        assert!(filter.is_hidden(&Keep));
+        assert!(filter.is_hidden(&KeepAll));
+        assert!(filter.is_hidden(&Reject));
+        assert!(filter.is_hidden(&RejectAll));
+        assert!(filter.is_hidden(&UndoLastReject));
+        assert!(!filter.is_hidden(&RejectOnce));
         assert!(filter.is_hidden(&zed_actions::assistant::OpenSkillCreator));
         assert!(filter.is_hidden(&editor::actions::AcceptEditPrediction));
     }

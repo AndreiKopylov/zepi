@@ -36,6 +36,7 @@ pub struct ConfigOptionsView {
     agent_server: Rc<dyn AgentServer>,
     fs: Arc<dyn Fs>,
     config_option_ids: Vec<acp::SessionConfigId>,
+    last_thinking_level: Option<acp::SessionConfigValueId>,
     _refresh_task: Task<()>,
 }
 
@@ -69,6 +70,7 @@ impl ConfigOptionsView {
             agent_server,
             fs,
             config_option_ids,
+            last_thinking_level: None,
             _refresh_task: refresh_task,
         }
     }
@@ -94,6 +96,40 @@ impl ConfigOptionsView {
         };
 
         selector.update(cx, |selector, cx| selector.toggle_picker(window, cx))
+    }
+
+    pub fn toggle_thinking_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.config_options.is_read_only() {
+            return false;
+        }
+        let Some(config_id) = self.first_config_option_id_matching(
+            acp::SessionConfigOptionCategory::ThoughtLevel,
+            |option| matches!(&option.kind, acp::SessionConfigKind::Select(_)),
+        ) else {
+            return false;
+        };
+        let options = extract_options(&self.config_options, &config_id);
+        let off = acp::SessionConfigValueId::new("off");
+        let Some(current) = get_current_select_value(&self.config_options, &config_id) else {
+            return false;
+        };
+        let available: Vec<_> = options.into_iter().map(|option| option.value).collect();
+        let Some(next) = next_thinking_level(&current, self.last_thinking_level.as_ref(), &available) else {
+            return false;
+        };
+        if current != off {
+            self.last_thinking_level = Some(current);
+        }
+        set_config_option_and_default(
+            self.config_options.clone(),
+            self.agent_server.clone(),
+            config_id,
+            acp::SessionConfigOptionValue::id(next),
+            self.fs.clone(),
+            cx,
+        )
+        .detach_and_log_err(cx);
+        true
     }
 
     pub fn cycle_category_option(
@@ -996,6 +1032,34 @@ impl PickerDelegate for ConfigOptionPickerDelegate {
     }
 }
 
+fn next_thinking_level(
+    current: &acp::SessionConfigValueId,
+    previous: Option<&acp::SessionConfigValueId>,
+    available: &[acp::SessionConfigValueId],
+) -> Option<acp::SessionConfigValueId> {
+    let off = acp::SessionConfigValueId::new("off");
+    if !available.contains(&off) || !available.iter().any(|value| value != &off) {
+        return None;
+    }
+    if current != &off {
+        return Some(off);
+    }
+    previous.filter(|value| *value != &off && available.contains(value)).cloned()
+        .or_else(|| available.iter().find(|value| *value != &off).cloned())
+}
+
+#[cfg(test)]
+#[test]
+fn thinking_toggle_respects_available_levels() {
+    let id = acp::SessionConfigValueId::new;
+    let levels = vec![id("off"), id("low"), id("high")];
+    assert_eq!(next_thinking_level(&id("high"), None, &levels), Some(id("off")));
+    assert_eq!(next_thinking_level(&id("off"), Some(&id("high")), &levels), Some(id("high")));
+    assert_eq!(next_thinking_level(&id("off"), Some(&id("missing")), &levels), Some(id("low")));
+    assert_eq!(next_thinking_level(&id("off"), None, &[id("off")]), None);
+    assert_eq!(next_thinking_level(&id("high"), None, &[id("high")]), None);
+}
+
 fn extract_options(
     config_options: &Rc<dyn AgentSessionConfigOptions>,
     config_id: &acp::SessionConfigId,
@@ -1378,6 +1442,7 @@ mod tests {
                     selectors: Vec::new(),
                     agent_server,
                     fs,
+                    last_thinking_level: None,
                     _refresh_task: Task::ready(()),
                 })
             });
@@ -1471,6 +1536,7 @@ mod tests {
                 selectors: Vec::new(),
                 agent_server,
                 fs,
+                last_thinking_level: None,
                 _refresh_task: Task::ready(()),
             });
 
@@ -1515,6 +1581,7 @@ mod tests {
                 selectors: Vec::new(),
                 agent_server,
                 fs,
+                last_thinking_level: None,
                 _refresh_task: Task::ready(()),
             });
 
@@ -1569,6 +1636,7 @@ mod tests {
                 selectors: Vec::new(),
                 agent_server,
                 fs,
+                last_thinking_level: None,
                 _refresh_task: Task::ready(()),
             });
 

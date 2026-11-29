@@ -97,6 +97,43 @@ test('model defaults flow through ACP selection and pi compaction after reload',
   } finally {await server.agent.dispose();connection.close();server.connection.close();await rm(dir,{recursive:true,force:true});}
 });
 
+test('model selection publishes updated context usage without another prompt', {timeout:30_000}, async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'zepi-model-usage-')));
+  await writeFile(join(dir, 'settings.json'), JSON.stringify({
+    defaultProvider:'zepi-fixture', defaultModel:'scripted', cacheWarming:'off', compaction:{enabled:false},
+  }));
+  const model = await fixtureModel(dir, [() => 'A fixture response.']);
+  model.runtime.registerProvider('usage-fixture', {
+    api:'openai-completions', baseUrl:'https://example.invalid/v1', apiKey:'fixture-key',
+    models:[{id:'small', name:'Small', reasoning:false, input:['text'], contextWindow:32000, maxTokens:2048,
+      cost:{input:0, output:0, cacheRead:0, cacheWrite:0}}],
+  });
+  const toAgent = new TransformStream(), toClient = new TransformStream();
+  const server = await startZepiAgent(dir, join(dir,'sessions'), {readable:toAgent.readable,writable:toClient.writable}, model.runtime);
+  const usage: {used:number; size:number}[] = [];
+  let notify: (() => void) | undefined;
+  const connection = client({name:'model-usage-test'})
+    .onNotification(methods.client.session.update, ({params}) => {
+      if (params.update.sessionUpdate === 'usage_update') {
+        usage.push({used:params.update.used, size:params.update.size});
+        notify?.();
+      }
+    }).connect({readable:toClient.readable,writable:toAgent.writable});
+  const nextUsage = () => new Promise<void>(resolve => {notify = () => {notify = undefined; resolve();};});
+  try {
+    await connection.agent.request(methods.agent.initialize,{protocolVersion:1,clientCapabilities:{}});
+    const {sessionId} = await connection.agent.request(methods.agent.session.new,{cwd:dir,mcpServers:[]});
+    await connection.agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:'Remember this context.'}]});
+    assert.equal(usage.at(-1)?.size, 128000);
+    const updated = nextUsage();
+    await connection.agent.request(methods.agent.session.setConfigOption,{sessionId,configId:'model',value:'usage-fixture/small'});
+    await updated;
+    assert.equal(usage.at(-1)?.size, 32000);
+    assert.ok((usage.at(-1)?.used ?? 0) > 0);
+    assert.equal(model.requests(), 1);
+  } finally {await server.agent.dispose();connection.close();server.connection.close();await rm(dir,{recursive:true,force:true});}
+});
+
 test('global pi queue modes control actual consumption and reload in an open task', {timeout:30_000}, async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'zepi-queue-modes-')));
   const configure = (mode:string) => writeFile(join(dir, 'settings.json'), JSON.stringify({

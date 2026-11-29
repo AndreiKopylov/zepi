@@ -14928,6 +14928,24 @@ impl ThreadView {
         });
     }
 
+    fn show_thinking_mode_notice(&self, message: &'static str, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            if let Some(workspace) = workspace.upgrade() {
+                workspace.update(cx, |workspace, cx| {
+                    struct ThinkingModeNotice;
+                    workspace.show_toast(
+                        workspace::Toast::new(
+                            workspace::notifications::NotificationId::unique::<ThinkingModeNotice>(),
+                            message,
+                        ).autohide(),
+                        cx,
+                    );
+                });
+            }
+        });
+    }
+
     fn toggle_fast_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.fast_mode_available(cx) {
             return;
@@ -15219,6 +15237,18 @@ impl Render for ThreadView {
             }))
             .on_action(cx.listener(|this, _: &ToggleThinkingMode, _window, cx| {
                 if this.thread.read(cx).status() != ThreadStatus::Idle {
+                    if this.agent_id.as_ref() == "zepi-pi" {
+                        this.show_thinking_mode_notice("Wait for the agent to finish before changing thinking mode.", cx);
+                    }
+                    return;
+                }
+                if this.agent_id.as_ref() == "zepi-pi" {
+                    let changed = this.config_options_view.clone().is_some_and(|view| {
+                        view.update(cx, |view, cx| view.toggle_thinking_mode(cx))
+                    });
+                    if !changed {
+                        this.show_thinking_mode_notice("This model does not support toggling thinking mode.", cx);
+                    }
                     return;
                 }
                 if let Some(thread) = this.as_native_thread(cx) {
