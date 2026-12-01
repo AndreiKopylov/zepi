@@ -6,6 +6,11 @@ All notable changes to Zepi are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Spreadsheet viewers show editable blank cells beyond the used range. Right-click row or column
+  headers to hide selected lines, or use the double line between headers to unhide them.
+
 ### Changed
 
 - Removed the Zed trial upsell reset commands and hid agent review actions from the command palette.

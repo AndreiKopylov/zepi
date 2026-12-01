@@ -39,13 +39,15 @@ use workspace::{
     register_serializable_item,
 };
 
-use crate::sheet_formula::{fill_missing_formulas, recalculate_cells, recalculate_changes};
+use crate::sheet_formula::{fill_missing_formulas, recalculate_cells, recalculate_changes, recalculate_row_visibility};
 use crate::slides_viewer::{office_knob, office_knob_f, office_thumb_color};
 
 mod formula_highlights;
+mod sheet_headers;
 mod sheet_render;
 mod sheet_transfer;
 
+use sheet_headers::{HeaderSelection, SheetAxis};
 use sheet_transfer::{SheetChanges, fill_cells, move_cells, shifted_formula};
 
 actions!(
@@ -487,6 +489,7 @@ fn paste_cells(
 enum SheetOp {
     Cells(Vec<CellChange>),
     Move(SheetChanges),
+    Visibility { axis: SheetAxis, lines: Vec<u32>, hidden: bool },
     Col(u32, Option<f32>, Option<f32>),
     Row(u32, Option<f32>, Option<f32>),
 }
@@ -514,6 +517,12 @@ impl SheetHistoryEntry {
                     keys.extend(cells.iter().map(|c| (*index, c.0)));
                 }
                 recalculate_changes(calc, wb, &keys);
+            }
+            SheetOp::Visibility { axis, lines, hidden } => {
+                axis.apply_visibility(sheet, lines, forward == *hidden);
+                if *axis == SheetAxis::Row {
+                    recalculate_row_visibility(calc, wb);
+                }
             }
             SheetOp::Col(idx, old, new) => {
                 let info = sheet.cols.entry(*idx).or_default();
@@ -738,6 +747,7 @@ pub struct SheetView {
     sel_row: u32,
     sel_col: u32,
     anchor: Option<(u32, u32)>,
+    header_selection: Option<HeaderSelection>,
     pending_cut: Option<PendingCut>,
     drag_select: bool,
     edit_row: u32,
@@ -785,7 +795,7 @@ impl SheetView {
             .as_ref()
             .map(|wb| wb.active_sheet().min(wb.sheets.len().saturating_sub(1)))
             .unwrap_or(0);
-        let this = Self {
+        let mut this = Self {
             item,
             focus_handle: cx.focus_handle(),
             sheet,
@@ -794,6 +804,7 @@ impl SheetView {
             sel_row: 0,
             sel_col: 0,
             anchor: None,
+            header_selection: None,
             pending_cut: None,
             drag_select: false,
             edit_row: 0,
@@ -830,6 +841,7 @@ impl SheetView {
             edit_mouse: None,
             caret_task: None,
         };
+        this.clamp_sel(cx);
         // Worktree events can be missed when a writer replaces the file (Office and
         // python-pptx save by rename-over), so the visible file is polled as well.
         cx.spawn(async move |this, cx| loop {
@@ -925,32 +937,38 @@ impl SheetView {
         self.select_sheet(self.sheet.min(last), cx);
     }
 
+    fn worksheet<'a>(&self, cx: &'a App) -> Option<&'a Sheet> {
+        self.item.read(cx).wb.as_ref()?.sheet(self.sheet)
+    }
+
     fn used_bounds(&self, cx: &App) -> (u32, u32) {
-        let item = self.item.read(cx);
-        let Some(wb) = item.wb.as_ref() else {
-            return (0, 0);
-        };
-        let Some(sheet) = wb.sheets.get(self.sheet) else {
-            return (0, 0);
-        };
-        match sheet.used_range() {
+        match self.worksheet(cx).and_then(Sheet::used_range) {
             Some(range) => (range.end.row, range.end.col),
             None => (0, 0),
         }
     }
 
     fn clamp_sel(&mut self, cx: &App) {
-        let (last_row, last_col) = self.used_bounds(cx);
-        self.sel_row = self.sel_row.min(last_row);
-        self.sel_col = self.sel_col.min(last_col);
-        self.anchor = self.anchor.map(|(row, col)| (row.min(last_row), col.min(last_col)));
+        let Some(sheet) = self.worksheet(cx) else { return };
+        let visible = |axis: SheetAxis, line: u32| {
+            let line = line.min(axis.max() - 1);
+            axis.visible_from(sheet, line, 1).or_else(|| axis.visible_from(sheet, line, -1)).unwrap_or(line)
+        };
+        self.sel_row = visible(SheetAxis::Row, self.sel_row);
+        self.sel_col = visible(SheetAxis::Column, self.sel_col);
+        self.anchor = self.anchor.map(|(row, col)| (visible(SheetAxis::Row, row), visible(SheetAxis::Column, col)));
     }
 
     fn select_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
         if self.sheet != sheet {
             self.sheet = sheet;
             self.scroll.set_pos(0.0, 0.0);
+            let (row, col) = self.used_bounds(cx);
+            self.sel_row = self.sel_row.min(row);
+            self.sel_col = self.sel_col.min(col);
+            self.anchor = None;
         }
+        self.header_selection = None;
         self.clamp_sel(cx);
         cx.notify();
     }
@@ -959,10 +977,18 @@ impl SheetView {
         if self.editing {
             return;
         }
+        let Some(sheet) = self.worksheet(cx) else { return };
+        let step = |axis: SheetAxis, line: u32, delta: i32| {
+            if delta == 0 {
+                return line;
+            }
+            let next = line.saturating_add_signed(delta).min(axis.max() - 1);
+            axis.visible_from(sheet, next, delta).unwrap_or(line)
+        };
         let old = (self.sel_row, self.sel_col);
-        let (last_row, last_col) = self.used_bounds(cx);
-        self.sel_row = ((self.sel_row as i64 + dr as i64).clamp(0, last_row as i64)) as u32;
-        self.sel_col = ((self.sel_col as i64 + dc as i64).clamp(0, last_col as i64)) as u32;
+        self.sel_row = step(SheetAxis::Row, old.0, dr);
+        self.sel_col = step(SheetAxis::Column, old.1, dc);
+        self.header_selection = None;
         if window.modifiers().shift {
             if self.anchor.is_none() {
                 self.anchor = Some(old);
@@ -970,6 +996,7 @@ impl SheetView {
         } else {
             self.anchor = Some((self.sel_row, self.sel_col));
         }
+        self.reveal_cell(self.sel_row, self.sel_col, cx);
         cx.notify();
     }
 
@@ -992,6 +1019,7 @@ impl SheetView {
     }
 
     fn send_selection(&self, window: &mut Window, cx: &mut App) {
+        if self.header_selection.is_some() { return; }
         let item = self.item.read(cx);
         let Some(sheet) = item.wb.as_ref().and_then(|wb| wb.sheets.get(self.sheet)) else {
             return;
@@ -1048,6 +1076,7 @@ impl SheetView {
     }
 
     fn copy_selection(&mut self, window: &Window, cx: &mut Context<Self>, cut: bool) {
+        if self.header_selection.is_some() { return; }
         let item = self.item.read(cx);
         let Some(wb) = item.wb.as_ref() else { return };
         let Some(sheet) = wb.sheets.get(self.sheet) else { return };
@@ -1071,6 +1100,7 @@ impl SheetView {
     }
 
     fn paste_clipboard(&mut self, window: &Window, cx: &mut Context<Self>) -> u64 {
+        if self.header_selection.is_some() { return 0; }
         let Some(clip) = cx.read_from_clipboard() else { return 0 };
         let (r0, r1, c0, c1) = self.sel_range();
         let selection = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
@@ -1132,7 +1162,7 @@ impl SheetView {
     }
 
     fn fill_selection(&mut self, down: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.editing {
+        if self.header_selection.is_some() || self.editing {
             return;
         }
         let Some(sheet) = self.item.read(cx).wb.as_ref().and_then(|wb| wb.sheet(self.sheet)) else { return };
@@ -1146,22 +1176,21 @@ impl SheetView {
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.header_selection.is_some() { return; }
         let (r0, r1, c0, c1) = self.sel_range();
         let changes = self.item.update(cx, |item, cx| {
             let Some(sheet) = item.wb.as_mut().and_then(|wb| wb.sheet_mut(self.sheet)) else {
                 return Vec::new();
             };
-            let mut changes = Vec::new();
-            for row in r0..=r1 {
-                for col in c0..=c1 {
-                    let at = CellRef::new(row, col);
-                    let old = sheet.cell(at).cloned();
-                    sheet.set_cell(at, Cell::default());
-                    changes.push((at, old, None));
-                }
+            let range = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+            let changes: Vec<CellChange> = sheet.cells.iter_range(range)
+                .map(|(at, cell)| (at, Some(cell.clone()), None))
+                .collect();
+            if !changes.is_empty() {
+                apply_cell_changes(sheet, &changes, true);
+                item.content_changed(self.sheet, changes.iter().map(|c| c.0));
+                cx.notify();
             }
-            item.content_changed(self.sheet, changes.iter().map(|c| c.0));
-            cx.notify();
             changes
         });
         if !changes.is_empty() {
@@ -1251,6 +1280,7 @@ impl SheetView {
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.header_selection = None;
         let (last_row, last_col) = self.used_bounds(cx);
         self.anchor = Some((0, 0));
         self.sel_row = last_row;
@@ -1369,14 +1399,10 @@ impl SheetView {
         self.search_matches.clear();
         self.search_current = 0;
         if !q.is_empty() {
-            let (last_row, last_col) = self.used_bounds(cx);
-            if let Some(sheet) = self.item.read(cx).wb.as_ref().and_then(|wb| wb.sheets.get(self.sheet).cloned()) {
-                for row in 0..=last_row {
-                    for col in 0..=last_col {
-                        let text = sheet.cell(CellRef::new(row, col)).map(|c| c.bar_text()).unwrap_or_default();
-                        for (ms, me) in crate::slides_viewer::scan_char_matches(&text, &q) {
-                            self.search_matches.push((row, col, ms, me));
-                        }
+            if let Some(sheet) = self.item.read(cx).wb.as_ref().and_then(|wb| wb.sheet(self.sheet)) {
+                for (at, cell) in sheet.cells.iter() {
+                    for (ms, me) in crate::slides_viewer::scan_char_matches(&cell.bar_text(), &q) {
+                        self.search_matches.push((at.row, at.col, ms, me));
                     }
                 }
             }
@@ -1403,27 +1429,35 @@ impl SheetView {
         self.anchor = None;
         self.sel_row = row;
         self.sel_col = col;
-        let item = self.item.read(cx);
-        if let Some(wb) = item.wb.as_ref() {
-            if let Some(sheet) = wb.sheets.get(self.sheet) {
-                let (sx, sy) = self.scroll.pos();
-                let view_w = (f32::from(self.grid_size.x) - LEFT_W).max(50.0) / self.zoom;
-                let view_h = (f32::from(self.grid_size.y) - TOP_H).max(50.0) / self.zoom;
-                let cl = sheet.col_left(col) as f32;
-                let cw = sheet.col_width(col);
-                let rt = sheet.row_top(row) as f32;
-                let rh = sheet.row_height(row);
-                let mut nx = sx;
-                let mut ny = sy;
-                if cl < nx { nx = cl; } else if cl + cw > nx + view_w { nx = cl + cw - view_w; }
-                if rt < ny { ny = rt; } else if rt + rh > ny + view_h { ny = rt + rh - view_h; }
-                self.scroll.set_pos(nx, ny);
+        self.header_selection = None;
+        self.reveal_cell(row, col, cx);
+    }
+
+    fn reveal_cell(&self, row: u32, col: u32, cx: &App) {
+        let Some(sheet) = self.worksheet(cx) else { return };
+        let (sx, sy) = self.scroll.pos();
+        let view_w = (f32::from(self.grid_size.x) - LEFT_W).max(1.0) / self.zoom;
+        let view_h = (f32::from(self.grid_size.y) - TOP_H).max(1.0) / self.zoom;
+        let offset = |axis: SheetAxis, line, scroll, viewport| {
+            let start = axis.position(sheet, line) as f32;
+            let size = axis.size(sheet, line);
+            if size > viewport && start <= scroll && scroll < start + size {
+                scroll
+            } else if start < scroll || size > viewport {
+                start
+            } else {
+                (start + size - viewport).max(scroll)
             }
-        }
+        };
+        self.scroll.set_pos(offset(SheetAxis::Column, col, sx, view_w), offset(SheetAxis::Row, row, sy, view_h));
     }
 
     fn start_edit(&mut self, replacement: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.item.read(cx).wb.is_none() || self.editing {
+        if self.header_selection.is_some() || self.editing {
+            return;
+        }
+        let (row, col) = self.active_cell();
+        if !self.worksheet(cx).is_some_and(|s| s.row_height(row) > 0.0 && s.col_width(col) > 0.0) {
             return;
         }
         let text = self.bar_text(cx);
@@ -1515,6 +1549,10 @@ impl SheetView {
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if !self.editing {
+            if self.header_selection.take().is_some() {
+                cx.notify();
+                return;
+            }
             if let Some(cut) = self.pending_cut.take() {
                 if cx.read_from_clipboard().as_ref() == Some(&cut.clip) {
                     cx.write_to_clipboard(gpui::ClipboardItem { entries: Vec::new() });
@@ -1820,18 +1858,17 @@ impl SheetView {
         }
     }
 
-    fn content_size(&self, cx: &App) -> (f32, f32) {
-        let item = self.item.read(cx);
-        let Some(wb) = item.wb.as_ref() else {
-            return (0.0, 0.0);
+    fn content_size(&self, sheet: &Sheet, viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+        let used = sheet.used_range().map_or(CellRef::new(0, 0), |range| range.end);
+        let (x, y) = self.scroll.pos();
+        let extent = |axis: SheetAxis, last: u32, offset, viewport: Pixels| {
+            let used_end = axis.position(sheet, last + 1) as f32;
+            let sheet_end = axis.position(sheet, axis.max()) as f32;
+            px(scroll_extent(used_end, offset, f32::from(viewport) / self.zoom, sheet_end) * self.zoom)
         };
-        let Some(sheet) = wb.sheets.get(self.sheet) else {
-            return (0.0, 0.0);
-        };
-        let (last_row, last_col) = self.used_bounds(cx);
-        (
-            sheet.col_left(last_col + 1) as f32,
-            sheet.row_top(last_row + 1) as f32,
+        gpui::size(
+            extent(SheetAxis::Column, used.col.max(self.sel_col), x, viewport.width),
+            extent(SheetAxis::Row, used.row.max(self.sel_row), y, viewport.height),
         )
     }
 
@@ -1863,14 +1900,22 @@ impl SheetView {
         let sheet = wb.sheets.get(self.sheet)?;
         let x = f32::from(pos.x - self.grid_origin.x);
         let y = f32::from(pos.y - self.grid_origin.y);
-        if x < LEFT_W || y < TOP_H {
+        if x < LEFT_W || y < TOP_H || x >= f32::from(self.grid_size.x) || y >= f32::from(self.grid_size.y) {
             return None;
         }
         let (sx, sy) = self.scroll.pos();
         let content_x = ((x - LEFT_W) / self.zoom + sx) as f64;
         let content_y = ((y - TOP_H) / self.zoom + sy) as f64;
-        Some((sheet.row_at(content_y), sheet.col_at(content_x)))
+        Some((
+            SheetAxis::Row.hit(sheet, content_y)?,
+            SheetAxis::Column.hit(sheet, content_x)?,
+        ))
     }
+}
+
+fn scroll_extent(used_end: f32, offset: f32, viewport: f32, sheet_end: f32) -> f32 {
+    // Keep a spare viewport without compressing the scrollbar to the size of the entire sheet.
+    (used_end.max(offset + viewport) + viewport).min(sheet_end)
 }
 
 fn typed_cell_text(event: &KeyDownEvent) -> Option<&str> {
@@ -2123,6 +2168,14 @@ mod persistence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_extent_adds_blank_space_and_stops_at_sheet_end() {
+        assert_eq!(scroll_extent(20.0, 0.0, 100.0, 1000.0), 200.0);
+        assert_eq!(scroll_extent(20.0, 100.0, 100.0, 1000.0), 300.0);
+        assert_eq!(scroll_extent(500.0, 100.0, 100.0, 1000.0), 600.0);
+        assert_eq!(scroll_extent(500.0, 880.0, 100.0, 1000.0), 1000.0);
+    }
 
     #[test]
     fn typing_uses_the_layout_character_without_capturing_shortcuts() {
