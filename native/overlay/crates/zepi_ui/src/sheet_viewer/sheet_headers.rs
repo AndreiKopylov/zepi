@@ -3,6 +3,7 @@ use std::ops::RangeInclusive;
 use gridcraft_model::LineInfo;
 use ui::ContextMenu;
 
+use super::sheet_structure::LineEdit;
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,12 +177,12 @@ impl SheetView {
             self.header_selection?.range()
         };
         let sheet = self.worksheet(cx)?;
-        if !axis.can_format(sheet) {
-            return None;
-        }
-        let can_show = axis.lines(sheet).range(range.clone())
+        let can_format = axis.can_format(sheet);
+        let can_hide = can_format && !on_marker;
+        let can_show = can_format && axis.lines(sheet).range(range.clone())
             .any(|(&line, info)| axis.can_unhide(sheet, line, info));
-        if on_marker && !can_show {
+        let can_shift = !on_marker && sheet.protection.is_none() && !self.structure_edit_pending;
+        if !can_hide && !can_show && !can_shift {
             return None;
         }
         if self.editing {
@@ -192,7 +193,27 @@ impl SheetView {
         let view = cx.entity().downgrade();
         let sheet_index = self.sheet;
         Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-            for (hidden, enabled, label) in [(true, !on_marker, "Hide"), (false, can_show, "Unhide")] {
+            if can_shift {
+                let (insert_label, delete_label) = match axis {
+                    SheetAxis::Row => ("Insert Rows Above", "Delete Rows"),
+                    SheetAxis::Column => ("Insert Columns to the Left", "Delete Columns"),
+                };
+                for (insert, label) in [(true, insert_label), (false, delete_label)] {
+                    let view = view.clone();
+                    let range = range.clone();
+                    menu = menu.entry(label, None, move |window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if this.sheet == sheet_index {
+                                this.change_structure(axis, range.clone(), insert, window, cx);
+                            }
+                        });
+                    });
+                }
+                if can_hide || can_show {
+                    menu = menu.separator();
+                }
+            }
+            for (hidden, enabled, label) in [(true, can_hide, "Hide"), (false, can_show, "Unhide")] {
                 if enabled {
                     let view = view.clone();
                     let range = range.clone();
@@ -207,6 +228,51 @@ impl SheetView {
             }
             menu
         }))
+    }
+
+    fn change_structure(&mut self, axis: SheetAxis, range: RangeInclusive<u32>, insert: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.structure_edit_pending || self.editing || self.resize.is_some() {
+            return;
+        }
+        let ws = window.root::<Workspace>().flatten();
+        let item = self.item.read(cx);
+        if risks_data_loss(&item.import_report) {
+            self.show_toast(ws, cx, "The workbook was only partially imported. Its rows and columns cannot be shifted safely.".into());
+            return;
+        }
+        let Some(wb) = item.wb.clone() else { return };
+        let revision = item.revision.current;
+        let stamp = item.loaded_stamp;
+        let sheet = self.sheet;
+        self.structure_edit_pending = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let start = *range.start();
+            let end = if insert { *range.end() } else { start };
+            let result = cx.background_executor().spawn(async move {
+                LineEdit::new(axis, range, insert)?.prepare(&wb, sheet)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.structure_edit_pending = false;
+                let item = this.item.read(cx);
+                if this.sheet != sheet || this.editing || this.resize.is_some()
+                    || item.revision.current != revision || item.loaded_stamp != stamp
+                {
+                    this.show_toast(ws, cx, "The worksheet changed. Nothing was shifted; try again.".into());
+                } else {
+                    match result {
+                        Ok(op) => {
+                            this.apply_new_op(op, cx);
+                            if !this.search_open {
+                                this.header_selection = Some(HeaderSelection { axis, anchor: start, end });
+                            }
+                        }
+                        Err(error) => this.show_toast(ws, cx, format!("Nothing was shifted. {error}")),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn change_visibility(&mut self, axis: SheetAxis, range: RangeInclusive<u32>, hidden: bool, cx: &mut Context<Self>) {

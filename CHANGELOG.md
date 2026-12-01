@@ -8,6 +8,9 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Spreadsheet header menus can insert or delete whole rows and columns with undo. New rows and
+  columns inherit the selected dimensions and formatting. The operation adjusts formulas and
+  refuses workbooks with features it cannot safely shift.
 - Spreadsheet viewers show editable blank cells beyond the used range. Right-click row or column
   headers to hide selected lines, or use the double line between headers to unhide them.
 

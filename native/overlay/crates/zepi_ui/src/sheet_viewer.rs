@@ -45,9 +45,11 @@ use crate::slides_viewer::{office_knob, office_knob_f, office_thumb_color};
 mod formula_highlights;
 mod sheet_headers;
 mod sheet_render;
+mod sheet_structure;
 mod sheet_transfer;
 
 use sheet_headers::{HeaderSelection, SheetAxis};
+use sheet_structure::SheetVersion;
 use sheet_transfer::{SheetChanges, fill_cells, move_cells, shifted_formula};
 
 actions!(
@@ -489,6 +491,7 @@ fn paste_cells(
 enum SheetOp {
     Cells(Vec<CellChange>),
     Move(SheetChanges),
+    Structure { before: Box<SheetVersion>, after: Box<SheetVersion> },
     Visibility { axis: SheetAxis, lines: Vec<u32>, hidden: bool },
     Col(u32, Option<f32>, Option<f32>),
     Row(u32, Option<f32>, Option<f32>),
@@ -501,10 +504,12 @@ struct SheetHistoryEntry {
 
 impl SheetHistoryEntry {
     fn apply(&self, wb: &mut Workbook, calc: &mut Calc, forward: bool) -> bool {
-        let Some(sheet) = wb.sheet_mut(self.sheet) else { return false };
+        if wb.sheet(self.sheet).is_none() {
+            return false;
+        }
         match &self.op {
             SheetOp::Cells(changes) => {
-                apply_cell_changes(sheet, changes, forward);
+                apply_cell_changes(wb.sheet_mut(self.sheet).unwrap(), changes, forward);
                 recalculate_cells(calc, wb, self.sheet, changes.iter().map(|c| c.0));
             }
             SheetOp::Move(changes) => {
@@ -518,19 +523,23 @@ impl SheetHistoryEntry {
                 }
                 recalculate_changes(calc, wb, &keys);
             }
+            SheetOp::Structure { before, after } => {
+                let version = if forward { after } else { before };
+                version.restore(wb, calc);
+            }
             SheetOp::Visibility { axis, lines, hidden } => {
-                axis.apply_visibility(sheet, lines, forward == *hidden);
+                axis.apply_visibility(wb.sheet_mut(self.sheet).unwrap(), lines, forward == *hidden);
                 if *axis == SheetAxis::Row {
                     recalculate_row_visibility(calc, wb);
                 }
             }
             SheetOp::Col(idx, old, new) => {
-                let info = sheet.cols.entry(*idx).or_default();
+                let info = wb.sheet_mut(self.sheet).unwrap().cols.entry(*idx).or_default();
                 info.size = if forward { *new } else { *old };
                 info.custom = true;
             }
             SheetOp::Row(idx, old, new) => {
-                let info = sheet.rows.entry(*idx).or_default();
+                let info = wb.sheet_mut(self.sheet).unwrap().rows.entry(*idx).or_default();
                 info.size = if forward { *new } else { *old };
                 info.custom = true;
             }
@@ -748,6 +757,7 @@ pub struct SheetView {
     sel_col: u32,
     anchor: Option<(u32, u32)>,
     header_selection: Option<HeaderSelection>,
+    structure_edit_pending: bool,
     pending_cut: Option<PendingCut>,
     drag_select: bool,
     edit_row: u32,
@@ -805,6 +815,7 @@ impl SheetView {
             sel_col: 0,
             anchor: None,
             header_selection: None,
+            structure_edit_pending: false,
             pending_cut: None,
             drag_select: false,
             edit_row: 0,
@@ -1052,6 +1063,9 @@ impl SheetView {
         });
         if applied {
             self.select_sheet(entry.sheet, cx);
+            if self.search_open && matches!(&entry.op, SheetOp::Structure { .. }) {
+                self.recompute_search(cx);
+            }
         }
         applied
     }
