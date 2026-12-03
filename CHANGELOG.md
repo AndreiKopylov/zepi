@@ -4,7 +4,7 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.13] - 2026-12-03
 
 ### Added
 
@@ -25,6 +25,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- Create the pi session directory before saving the first chat journal.
 - Toggle Thinking Mode now switches the pi thinking level when the model supports it.
 - Refresh context usage when switching the pi model without waiting for another message.
 
