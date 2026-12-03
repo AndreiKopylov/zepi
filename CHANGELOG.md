@@ -4,6 +4,31 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.13] - 2026-12-03
+
+### Added
+
+- Use Ctrl+Enter or Ctrl+click in the pi model and thinking menus to change only the current chat, without saving a new default.
+- Drag local files from the project tree into other Windows apps as copies.
+- Spreadsheet header menus can insert or delete whole rows and columns with undo. New rows and
+  columns inherit the selected dimensions and formatting. The operation adjusts formulas and
+  refuses workbooks with features it cannot safely shift.
+- Spreadsheet viewers show editable blank cells beyond the used range. Right-click row or column
+  headers to hide selected lines, or use the double line between headers to unhide them.
+
+### Changed
+
+- Updated the Zed base from 1.30.2 to 1.31.0.
+- Updated the bundled pi agent to 1.8.0.
+- The composer groups pi models by provider and keeps favorites at the top.
+- Removed the Zed trial upsell reset commands and hid agent review actions from the command palette.
+
+### Fixed
+
+- Create the pi session directory before saving the first chat journal.
+- Toggle Thinking Mode now switches the pi thinking level when the model supports it.
+- Refresh context usage when switching the pi model without waiting for another message.
+
 ## [0.0.12] - 2026-11-28
 
 ### Added

@@ -755,7 +755,7 @@ impl Render for AgentDiffPane {
                                 .full_width()
                                 .key_binding(KeyBinding::for_action_in(
                                     &ToggleFocus,
-                                    &focus_handle.clone(),
+                                    focus_handle,
                                     cx,
                                 ))
                                 .on_click(|_event, window, cx| {
@@ -1022,8 +1022,11 @@ impl editor::Addon for AgentDiffAddon {
                                 let Some(view) = view.as_ref() else { return; };
                                 if let Some(panel) = workspace.upgrade()
                                     .and_then(|workspace| workspace.read(cx).panel::<crate::AgentPanel>(cx)) {
-                                    let thread_id = view.read(cx).thread_id;
-                                    panel.update(cx, |panel, cx| panel.activate_retained_thread(thread_id, false, window, cx));
+                                    let conversation = view.read(cx);
+                                    let (agent, thread_id) = (conversation.agent_key().clone(), conversation.thread_id);
+                                    panel.update(cx, |panel, cx| panel.load_agent_thread(
+                                        agent, thread_id, None, None, false, crate::AgentThreadSource::AgentPanel, window, cx,
+                                    ));
                                     view.update(cx, |view, cx| view.navigate_to_thread(id.clone(), window, cx));
                                 }
                             }

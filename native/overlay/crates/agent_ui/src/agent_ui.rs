@@ -95,7 +95,6 @@ pub use thread_import::{
     AcpThreadImportOnboarding, CrossChannelImportOnboarding, ThreadImportModal,
     channels_with_threads, import_threads_from_other_channels,
 };
-use zed_actions;
 pub use zed_actions::agent::CycleFavoriteModels;
 pub use zed_actions::{CreateWorktree, NewWorktreeBranchTarget, SwitchWorktree};
 
@@ -317,14 +316,6 @@ actions!(
         CycleNextInlineAssist,
         /// Cycles to the previous inline assist suggestion.
         CyclePreviousInlineAssist,
-        /// Moves focus up in the interface.
-        FocusUp,
-        /// Moves focus down in the interface.
-        FocusDown,
-        /// Moves focus left in the interface.
-        FocusLeft,
-        /// Moves focus right in the interface.
-        FocusRight,
         /// Opens the active thread as a markdown file.
         OpenActiveThreadAsMarkdown,
         /// Opens the agent diff view to review changes.
@@ -353,10 +344,6 @@ actions!(
         RejectOnce,
         /// Follows the agent's suggestions.
         Follow,
-        /// Resets the trial upsell notification.
-        ResetTrialUpsell,
-        /// Resets the trial end upsell notification.
-        ResetTrialEndUpsell,
         /// Re-enables the fast mode warning for every provider and model.
         ResetFastModeWarnings,
         /// Opens the "Add Context" menu in the message editor.
@@ -384,6 +371,12 @@ actions!(
         ToggleThinkingEffortMenu,
         /// Toggles fast mode for models that support it.
         ToggleFastMode,
+        /// Switches between Fast and Ultrafast when faster responses are enabled.
+        CycleResponseSpeed,
+        /// Resets a thread-only thread to your default profile, model, and model options.
+        ResetThreadToDefaults,
+        /// Saves a thread-only thread's profile, model, and model options as your defaults.
+        SaveThreadAsDefaults,
         /// Scroll the output by one page up.
         ScrollOutputPageUp,
         /// Scroll the output by one page down.
@@ -710,6 +703,11 @@ fn update_command_palette_filter(cx: &mut App) {
             TypeId::of::<NewTerminalThread>(),
             TypeId::of::<NewExternalAgentThread>(),
             TypeId::of::<NewNativeAgentThreadFromSummary>(),
+            TypeId::of::<Keep>(),
+            TypeId::of::<KeepAll>(),
+            TypeId::of::<Reject>(),
+            TypeId::of::<RejectAll>(),
+            TypeId::of::<UndoLastReject>(),
             TypeId::of::<zed_actions::OpenZedPredictOnboarding>(),
         ]);
     });
@@ -728,6 +726,136 @@ mod tests {
     use settings::{
         DockPosition, NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, Settings, SettingsStore,
     };
+
+    #[gpui::test]
+    fn test_removed_saved_hosted_default_and_background_model_recovery(cx: &mut TestAppContext) {
+        use language_model::{
+            LanguageModelProvider, LanguageModelProviderName,
+            fake_provider::FakeLanguageModelProvider,
+        };
+
+        let hosted = Arc::new(FakeLanguageModelProvider::new(
+            language_model::ZED_CLOUD_PROVIDER_ID,
+            language_model::ZED_CLOUD_PROVIDER_NAME,
+        ));
+        let claude = hosted.update_model("fake", |model| {
+            model.id = LanguageModelId("claude-opus-4-6".into());
+            model.name = "Claude Opus 4.6".to_string().into();
+        });
+        let personal = Arc::new(FakeLanguageModelProvider::new(
+            LanguageModelProviderId("personal".into()),
+            LanguageModelProviderName("Personal API key".into()),
+        ));
+        let personal_model = personal.model("personal-model");
+        let selection = |provider: &str, model: &str| LanguageModelSelection {
+            provider: provider.to_string().into(),
+            model: model.to_string(),
+            enable_thinking: false,
+            effort: None,
+            speed: None,
+        };
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            AgentSettings::register(cx);
+            language_model::init(cx);
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                registry.register_provider(hosted.clone(), cx);
+                registry.register_provider(personal.clone(), cx);
+            });
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let agent = settings.agent.get_or_insert_default();
+                    agent.default_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                });
+            });
+            init_language_model_settings(cx);
+            let registry = LanguageModelRegistry::read_global(cx);
+            assert_eq!(registry.default_model().unwrap().id(), claude.id());
+            assert_eq!(registry.default_fast_model(cx).unwrap().id(), claude.id());
+            assert_eq!(registry.commit_message_model(cx).unwrap().id(), claude.id());
+        });
+        cx.run_until_parked();
+
+        let luna_only = Arc::new(FakeLanguageModelProvider::new(
+            language_model::ZED_CLOUD_PROVIDER_ID,
+            language_model::ZED_CLOUD_PROVIDER_NAME,
+        ));
+        let luna = luna_only.update_model("fake", |model| {
+            model.id = LanguageModelId("gpt-6-luna".into());
+            model.name = "GPT-6 Luna".to_string().into();
+        });
+        cx.update(|cx| {
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                registry.register_provider(luna_only.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let registry = LanguageModelRegistry::read_global(cx);
+            assert!(luna_only.default_fast_model(cx).is_some());
+            assert!(registry.default_model().is_none());
+            assert!(registry.default_fast_model(cx).is_none());
+            assert!(registry.commit_message_model(cx).is_none());
+            assert!(registry.thread_summary_model(cx).is_none());
+            assert!(registry.inline_assistant_model().is_none());
+            assert_eq!(
+                AgentSettings::get_global(cx)
+                    .default_model
+                    .as_ref()
+                    .unwrap()
+                    .model,
+                "claude-opus-4-6",
+                "catalog updates must not rewrite saved preferences"
+            );
+            assert!(registry.provider_for_model(&personal_model).is_ok());
+        });
+
+        // Explicitly changing the saved default restores background selection.
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let agent = settings.agent.get_or_insert_default();
+                    agent.default_model = Some(selection("zed.dev", "gpt-6-luna"));
+                    agent.commit_message_model = Some(selection("zed.dev", "claude-opus-4-6"));
+                });
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let registry = LanguageModelRegistry::read_global(cx);
+            assert_eq!(registry.default_model().unwrap().id(), luna.id());
+            assert_eq!(registry.default_fast_model(cx).unwrap().id(), luna.id());
+            assert_eq!(registry.commit_message_model(cx).unwrap().id(), luna.id());
+            assert_eq!(registry.thread_summary_model(cx).unwrap().id(), luna.id());
+        });
+
+        // A personal default and explicit background override remain independent.
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let agent = settings.agent.get_or_insert_default();
+                    agent.default_model = Some(selection("personal", "personal-model"));
+                    agent.commit_message_model = Some(selection("personal", "personal-model"));
+                });
+            });
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                registry.register_provider(luna_only, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let registry = LanguageModelRegistry::read_global(cx);
+            assert_eq!(
+                registry.default_model().unwrap().provider_id(),
+                personal.id()
+            );
+            assert_eq!(
+                registry.commit_message_model(cx).unwrap().provider_id(),
+                personal.id()
+            );
+        });
+    }
 
     #[gpui::test]
     fn test_agent_command_palette_visibility(cx: &mut TestAppContext) {
@@ -962,6 +1090,12 @@ mod tests {
         let filter = CommandPaletteFilter::try_global(cx).unwrap();
         assert!(!filter.is_hidden(&NewThread));
         assert!(filter.is_hidden(&NewTerminalThread));
+        assert!(filter.is_hidden(&Keep));
+        assert!(filter.is_hidden(&KeepAll));
+        assert!(filter.is_hidden(&Reject));
+        assert!(filter.is_hidden(&RejectAll));
+        assert!(filter.is_hidden(&UndoLastReject));
+        assert!(!filter.is_hidden(&RejectOnce));
         assert!(filter.is_hidden(&zed_actions::assistant::OpenSkillCreator));
         assert!(filter.is_hidden(&editor::actions::AcceptEditPrediction));
     }

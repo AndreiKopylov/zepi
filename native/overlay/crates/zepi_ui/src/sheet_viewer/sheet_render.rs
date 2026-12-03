@@ -55,7 +55,6 @@ impl gpui::Render for SheetView {
             return div().size_full().bg(colors.panel_background).into_any_element();
         };
         let zoom = self.zoom;
-        let (scroll_x, scroll_y) = self.scroll.pos();
         let (active_row, active_col) = self.active_cell();
         let date_system = wb.date_system;
         let styles = &wb.styles;
@@ -74,15 +73,6 @@ impl gpui::Render for SheetView {
             formula_highlights(&self.edit_buffer, &sheet.name)
         } else {
             Vec::new()
-        };
-
-        let edit_rect = if self.editing {
-            self.edit_cell_rect(cx).filter(|&(left, top, width, height)| {
-                left < f32::from(self.grid_size.x) && top < f32::from(self.grid_size.y)
-                    && left + width > LEFT_W && top + height > TOP_H
-            })
-        } else {
-            None
         };
 
         // header chrome like the word/slides viewers
@@ -152,6 +142,7 @@ impl gpui::Render for SheetView {
             )
             .child(
                 IconButton::new("sheet-send", IconName::ZedAssistant)
+                    .disabled(self.header_selection.is_some())
                     .icon_size(ui::IconSize::Small)
                     .tooltip(Tooltip::for_action_title("Send selection to agent", &SheetSend))
                     .on_click({
@@ -269,15 +260,22 @@ impl gpui::Render for SheetView {
         } else {
             f32::from(window.viewport_size().height) - 60.0
         };
-        let (last_row, last_col) = self.used_bounds(cx);
+        let grid_w = (view_w - LEFT_W).max(1.0);
+        let grid_h = (view_h - TOP_H).max(1.0);
+        let viewport = gpui::size(px(grid_w), px(grid_h));
+        self.scroll.set_metrics(viewport, self.content_size(sheet, viewport), zoom);
+        let (scroll_x, scroll_y) = self.scroll.pos();
         let first_col = sheet.col_at(scroll_x as f64);
-        let last_visible_col = sheet
-            .col_at((scroll_x + (view_w - LEFT_W) / zoom) as f64)
-            .min(last_col);
+        let last_visible_col = sheet.col_at((scroll_x + grid_w / zoom) as f64);
         let first_row = sheet.row_at(scroll_y as f64);
-        let last_visible_row = sheet
-            .row_at((scroll_y + (view_h - TOP_H) / zoom) as f64)
-            .min(last_row);
+        let last_visible_row = sheet.row_at((scroll_y + grid_h / zoom) as f64);
+        let edit_rect = if self.editing {
+            self.edit_cell_rect(cx).filter(|&(left, top, width, height)| {
+                left < view_w && top < view_h && left + width > LEFT_W && top + height > TOP_H
+            })
+        } else {
+            None
+        };
 
         let mut grid = div()
             .flex_1()
@@ -312,7 +310,7 @@ impl gpui::Render for SheetView {
                     }
                     this.sel_row = row;
                     this.sel_col = col;
-                    this.clamp_sel(cx);
+                    this.header_selection = None;
                     this.drag_select = true;
                     if event.click_count == 2 {
                         this.start_edit(None, window, cx);
@@ -334,7 +332,6 @@ impl gpui::Render for SheetView {
                 if row != this.sel_row || col != this.sel_col {
                     this.sel_row = row;
                     this.sel_col = col;
-                    this.clamp_sel(cx);
                     cx.notify();
                 }
             }))
@@ -365,124 +362,6 @@ impl gpui::Render for SheetView {
                     .size_full()),
             );
 
-        // corner
-        grid = grid.child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(px(LEFT_W))
-                .h(px(TOP_H))
-                .bg(header_bg)
-                .border_r_1()
-                .border_b_1()
-                .border_color(grid_line),
-        );
-
-        // column headers
-        for col in first_col..=last_visible_col {
-            let width = sheet.col_width(col) * zoom;
-            if width <= 0.0 {
-                continue;
-            }
-            let left = LEFT_W + (sheet.col_left(col) as f32 - scroll_x) * zoom;
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top_0()
-                    .w(px(width))
-                    .h(px(TOP_H))
-                    .bg(if col == active_col { header_sel } else { header_bg })
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(grid_line)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Label::new(col_name(col)).size(LabelSize::Small).color(UiColor::Custom(if col == active_col { select_border } else { bar_muted }))),
-            );
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .left(px(left + width - 3.0))
-                    .top_0()
-                    .w(px(6.))
-                    .h(px(TOP_H))
-                    .cursor_col_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                            let w = this
-                                .item
-                                .read(cx)
-                                .wb
-                                .as_ref()
-                                .and_then(|wb| wb.sheets.get(this.sheet))
-                                .map(|sh| sh.col_width(col))
-                                .unwrap_or(0.0);
-                            if event.click_count == 2 {
-                                this.autofit(1, col, cx);
-                                return;
-                            }
-                            this.resize = Some((1, col, f32::from(event.position.x), w));
-                        }),
-                    ),
-            );
-        }
-
-        // row headers
-        for row in first_row..=last_visible_row {
-            let height = sheet.row_height(row) * zoom;
-            if height <= 0.0 {
-                continue;
-            }
-            let top = TOP_H + (sheet.row_top(row) as f32 - scroll_y) * zoom;
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(top))
-                    .w(px(LEFT_W))
-                    .h(px(height))
-                    .bg(if row == active_row { header_sel } else { header_bg })
-                    .border_r_1()
-                    .border_b_1()
-                    .border_color(grid_line)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Label::new((row + 1).to_string()).size(LabelSize::Small).color(UiColor::Custom(if row == active_row { select_border } else { bar_muted }))),
-            );
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(top + height - 3.0))
-                    .w(px(LEFT_W))
-                    .h(px(6.))
-                    .cursor_row_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                            let h = this
-                                .item
-                                .read(cx)
-                                .wb
-                                .as_ref()
-                                .and_then(|wb| wb.sheets.get(this.sheet))
-                                .map(|sh| sh.row_height(row))
-                                .unwrap_or(0.0);
-                            if event.click_count == 2 {
-                                this.autofit(0, row, cx);
-                                return;
-                            }
-                            this.resize = Some((0, row, f32::from(event.position.y), h));
-                        }),
-                    ),
-            );
-        }
-
         // cells (extend to merge anchors intersecting the viewport so merged text survives scroll)
         let mut draw_row0 = first_row;
         let mut draw_col0 = first_col;
@@ -496,20 +375,20 @@ impl gpui::Render for SheetView {
                 draw_col0 = draw_col0.min(m.start.col);
             }
         }
+        let draw_cols: Vec<_> = (draw_col0..=last_visible_col).filter_map(|col| {
+            let width = sheet.col_width(col) * zoom;
+            (width > 0.0).then(|| (col, LEFT_W + (sheet.col_left(col) as f32 - scroll_x) * zoom, width))
+        }).collect();
         let mut edit_el: Option<gpui::Div> = None;
         let mut edit_text: Option<(f32, gpui::Div)> = None;
         for row in draw_row0..=last_visible_row {
-            let mut height = sheet.row_height(row) * zoom;
-            if height <= 0.0 {
+            let row_height = sheet.row_height(row) * zoom;
+            if row_height <= 0.0 {
                 continue;
             }
             let top = TOP_H + (sheet.row_top(row) as f32 - scroll_y) * zoom;
-            for col in draw_col0..=last_visible_col {
-                let mut width = sheet.col_width(col) * zoom;
-                if width <= 0.0 {
-                    continue;
-                }
-                let left = LEFT_W + (sheet.col_left(col) as f32 - scroll_x) * zoom;
+            for &(col, left, mut width) in &draw_cols {
+                let mut height = row_height;
                 let at = CellRef::new(row, col);
                 // merged range: draw the anchor across the whole span, skip covered cells
                 if let Some(m) = sheet.merge_at(at) {
@@ -788,8 +667,16 @@ impl gpui::Render for SheetView {
             grid = grid.child(div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(height)).border_1().border_color(select_border));
         }
 
-        let (r0, r1, c0, c1) = self.sel_range();
-        if r0 != r1 || c0 != c1 {
+        let (r0, r1, c0, c1) = if let Some(selection) = self.header_selection {
+            let range = selection.range();
+            match selection.axis {
+                SheetAxis::Row => (*range.start(), *range.end(), first_col, last_visible_col),
+                SheetAxis::Column => (first_row, last_visible_row, *range.start(), *range.end()),
+            }
+        } else {
+            self.sel_range()
+        };
+        if self.header_selection.is_some() || r0 != r1 || c0 != c1 {
             let left = LEFT_W + (sheet.col_left(c0) as f32 - scroll_x) * zoom;
             let top = TOP_H + (sheet.row_top(r0) as f32 - scroll_y) * zoom;
             let right = LEFT_W + (sheet.col_left(c1) as f32 + sheet.col_width(c1) - scroll_x) * zoom;
@@ -808,16 +695,18 @@ impl gpui::Render for SheetView {
         }
 
         // Draw the active cell on top without shifting its text.
-        grid = grid.child(
-            div()
-                .absolute()
-                .left(px(LEFT_W + (sheet.col_left(active_col) as f32 - scroll_x) * zoom))
-                .top(px(TOP_H + (sheet.row_top(active_row) as f32 - scroll_y) * zoom))
-                .w(px((sheet.col_width(active_col) * zoom).max(1.0)))
-                .h(px((sheet.row_height(active_row) * zoom).max(1.0)))
-                .border_2()
-                .border_color(select_border),
-        );
+        if self.header_selection.is_none() && sheet.col_width(active_col) > 0.0 && sheet.row_height(active_row) > 0.0 {
+            grid = grid.child(
+                div()
+                    .absolute()
+                    .left(px(LEFT_W + (sheet.col_left(active_col) as f32 - scroll_x) * zoom))
+                    .top(px(TOP_H + (sheet.row_top(active_row) as f32 - scroll_y) * zoom))
+                    .w(px(sheet.col_width(active_col) * zoom))
+                    .h(px(sheet.row_height(active_row) * zoom))
+                    .border_2()
+                    .border_color(select_border),
+            );
+        }
 
         if self.editing {
             if let Some((left, top, width, height)) = edit_rect {
@@ -893,15 +782,96 @@ impl gpui::Render for SheetView {
 
         if let Some(e) = edit_el { grid = grid.child(e); }
 
-        // native scrollbars metrics
-        let (content_w, content_h) = self.content_size(cx);
-        let grid_w = f32::from(self.grid_size.x);
-        let grid_h = f32::from(self.grid_size.y);
-        self.scroll.set_metrics(
-            gpui::Size::new(px((grid_w - LEFT_W).max(1.0)), px((grid_h - TOP_H).max(1.0))),
-            gpui::Size::new(px(content_w * zoom), px(content_h * zoom)),
-            zoom,
-        );
+        for (axis, first, last, scroll, viewport) in [
+            (SheetAxis::Column, first_col, last_visible_col, scroll_x, grid_w),
+            (SheetAxis::Row, first_row, last_visible_row, scroll_y, grid_h),
+        ] {
+            let columns = axis == SheetAxis::Column;
+            let line_rect = |offset, length| {
+                let element = div().absolute();
+                if columns {
+                    element.left(px(offset)).top_0().w(px(length)).h(px(TOP_H))
+                } else {
+                    element.left_0().top(px(offset)).w(px(LEFT_W)).h(px(length))
+                }
+            };
+            let position = |line| (axis.position(sheet, line) as f32 - scroll) * zoom;
+            let mut headers = div().relative().overflow_hidden().bg(header_bg)
+                .w(px(if columns { viewport } else { LEFT_W }))
+                .h(px(if columns { TOP_H } else { viewport }));
+            for line in first..=last {
+                let length = axis.size(sheet, line) * zoom;
+                if length <= 0.0 {
+                    continue;
+                }
+                let offset = position(line);
+                let selected = self.header_selection.map_or(
+                    line == if columns { active_col } else { active_row },
+                    |selection| selection.contains(axis, line),
+                );
+                headers = headers.child(
+                    line_rect(offset, length)
+                        .bg(if selected { header_sel } else { header_bg })
+                        .border_b_1().border_r_1().border_color(grid_line)
+                        .flex().items_center().justify_center()
+                        .child(Label::new(if columns { col_name(line) } else { (line + 1).to_string() })
+                            .size(LabelSize::Small)
+                            .color(UiColor::Custom(if selected { select_border } else { bar_muted })))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.select_header(axis, line, event.modifiers.shift, window, cx);
+                        })),
+                );
+                let resize_handle = line_rect(offset + length - 3.0, 6.0);
+                let resize_handle = if columns { resize_handle.cursor_col_resize() } else { resize_handle.cursor_row_resize() };
+                headers = headers.child(resize_handle.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let dimension = u8::from(columns);
+                        if event.click_count == 2 {
+                            this.autofit(dimension, line, cx);
+                        } else {
+                            let start = if columns { event.position.x } else { event.position.y };
+                            this.resize = Some((dimension, line, f32::from(start), length / zoom));
+                        }
+                    }),
+                ));
+            }
+            let mut marks = Vec::new();
+            for range in axis.hidden_runs(sheet, first, last) {
+                let offset = position(*range.start());
+                if !(0.0..=viewport).contains(&offset) {
+                    continue;
+                }
+                let offset = (offset - 2.0).clamp(0.0, (viewport - 4.0).max(0.0));
+                let mark = line_rect(offset, 4.0).bg(header_bg).border_color(bar_muted);
+                headers = headers.child(if columns { mark.border_l_1().border_r_1() } else { mark.border_t_1().border_b_1() });
+                marks.push((offset, range));
+            }
+            let view = cx.entity().downgrade();
+            let strip = if columns {
+                div().absolute().left(px(LEFT_W)).top_0()
+            } else {
+                div().absolute().left_0().top(px(TOP_H))
+            };
+            grid = grid.child(strip.child(
+                ui::right_click_menu(if columns { "sheet-column-headers" } else { "sheet-row-headers" })
+                    .maybe_menu(move |window, cx| view.update(cx, |this, cx| {
+                        let mouse = window.mouse_position() - this.grid_origin;
+                        let offset = if columns { f32::from(mouse.x) - LEFT_W } else { f32::from(mouse.y) - TOP_H };
+                        let marker = marks.iter().find(|(start, _)| (*start..=(*start + 4.0)).contains(&offset));
+                        if let Some((_, range)) = marker {
+                            return this.header_menu(axis, *range.start(), Some(range.clone()), window, cx);
+                        }
+                        let sheet = this.worksheet(cx)?;
+                        let line = axis.hit(sheet, (scroll + offset / zoom) as f64)?;
+                        this.header_menu(axis, line, None, window, cx)
+                    }).ok().flatten())
+                    .trigger(move |_, _, _| headers),
+            ));
+        }
+        grid = grid.child(div().absolute().left_0().top_0().w(px(LEFT_W)).h(px(TOP_H))
+            .bg(header_bg).border_r_1().border_b_1().border_color(grid_line));
 
         // sheet tabs + zoom
         let mut bottom = div()
