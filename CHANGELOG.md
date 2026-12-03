@@ -17,6 +17,8 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Changed
 
+- Updated the bundled pi agent to 1.8.0.
+- The composer groups pi models by provider and keeps favorites at the top.
 - Removed the Zed trial upsell reset commands and hid agent review actions from the command palette.
 
 ### Fixed

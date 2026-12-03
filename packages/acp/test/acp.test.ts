@@ -5,9 +5,25 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { client, methods } from "@agentclientprotocol/sdk";
 import { startZepiAgent } from "../src/server.ts";
-import type { PiAcpDeps } from "../adapter/src/deps.js";
+import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { realSleep, type PiAcpDeps } from "../adapter/src/deps.js";
+import { ChildProcessRegistrySlot, createTrackedBashOperations } from "../adapter/src/child-process-registry.js";
 import { fixtureModel, call, lastToolText } from "./fixture-model.ts";
 import { createExtensionCenter } from "../../runtime/src/pi/extensions.mjs";
+
+test("tracked Windows Bash executes multiline commands with the configured environment", {skip: process.platform !== "win32"}, async t => {
+  const shell = (() => { try { return getShellConfig(); } catch { return undefined; } })();
+  if (shell?.commandTransport !== "env") return t.skip("Git Bash is unavailable");
+  const deps = {graceMs: 500, sleep: realSleep};
+  const slot = new ChildProcessRegistrySlot(deps);
+  const bash = createTrackedBashOperations(slot, shell.shell, deps, () => assert.fail("Bash cleanup failed"));
+  const output: Buffer[] = [];
+  const result = await bash.exec('printf "%s" "$ZEPI_BASH_FIXTURE"\nprintf " after newline"', process.cwd(), {
+    env: {...process.env, ZEPI_BASH_FIXTURE: "fixture"}, timeout: 5, onData: data => output.push(data),
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(Buffer.concat(output).toString(), "fixture after newline");
+});
 
 test("globally configured MCP tools join the existing ACP bridge and disappear when disabled", {timeout:30_000}, async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "zepi-configured-mcp-")));
@@ -113,7 +129,7 @@ test("existing ACP adapter retains sessions and delegates edits to editor buffer
     const initialized = await connection.agent.request(methods.agent.initialize, {protocolVersion:1,clientCapabilities:{fs:{readTextFile:true,writeTextFile:true}},clientInfo:{name:"zepi-test",version:"0.0.1"}});
     assert.equal(initialized.protocolVersion,1);
     assert.equal(initialized.agentInfo?.name,"zepi-pi");
-    assert.equal(initialized.agentInfo?.version,"1.7.0");
+    assert.equal(initialized.agentInfo?.version,"1.8.0");
     const a = await connection.agent.request(methods.agent.session.new,{cwd,mcpServers:[]});
     const prompt = (sessionId: string,text: string) => connection.agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:"text",text}]});
     assert.equal((await prompt(a.sessionId,"Remember apricot. Read and edit sample.ts using the editor tools.")).stopReason,"end_turn");

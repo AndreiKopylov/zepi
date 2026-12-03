@@ -51,19 +51,26 @@ export function thinkingLevelOption(session) {
     };
 }
 export function modelOption(session, availableModels, preferences) {
+    const groups = new Map();
+    for (const model of availableModels) {
+        let group = groups.get(model.provider);
+        if (!group) {
+            const name = session.modelRuntime.getProvider(model.provider)?.name ?? model.provider;
+            group = { group: model.provider, name, options: [] };
+            groups.set(model.provider, group);
+        }
+        const capability = model.input.includes("image")
+            ? (session.settingsManager.getBlockImages() ? "Images blocked" : "Vision")
+            : "Text only";
+        group.options.push({ value: `${model.provider}/${model.id}`, name: model.name, description: `${group.name} · ${capability}` });
+    }
     return {
         id: "model",
         name: "Model",
         type: "select",
         category: "model",
         currentValue: session.model ? `${session.model.provider}/${session.model.id}` : "",
-        options: availableModels.map((model) => {
-            const providerName = session.modelRuntime.getProvider(model.provider)?.name ?? model.provider;
-            const capability = model.input.includes("image")
-                ? (session.settingsManager.getBlockImages() ? "Images blocked" : "Vision")
-                : "Text only";
-            return { value: `${model.provider}/${model.id}`, name: model.name, description: `${providerName} · ${capability}` };
-        }),
+        options: [...groups.values()],
         ...(preferences ? { _meta: { [MODEL_DISCOVERY_META_KEY]: preferences } } : {}),
     };
 }
