@@ -8,6 +8,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Drag local files from the project tree into other Windows apps as copies.
 - Spreadsheet header menus can insert or delete whole rows and columns with undo. New rows and
   columns inherit the selected dimensions and formatting. The operation adjusts formulas and
   refuses workbooks with features it cannot safely shift.
