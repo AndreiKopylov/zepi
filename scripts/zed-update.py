@@ -161,7 +161,9 @@ def main():
           len(extra_members), 'extra members,', len(missing_deps), 'extra workspace deps', flush=True)
 
     env = dict(os.environ)
-    env['RUSTUP_TOOLCHAIN'] = '1.98.1-x86_64-pc-windows-msvc'
+    toolchain = (tree / 'rust-toolchain.toml').read_text(encoding='utf-8')
+    channel = re.search(r'^channel\s*=\s*"([^"]+)"', toolchain, re.M).group(1)
+    env['RUSTUP_TOOLCHAIN'] = channel + '-x86_64-pc-windows-msvc'
     env['RUSTUP_AUTO_INSTALL'] = '0'
     env['CARGO_TARGET_DIR'] = str(TARGET)
     env['CARGO_NET_OFFLINE'] = 'false'

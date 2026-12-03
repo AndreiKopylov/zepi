@@ -8,6 +8,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Use Ctrl+Enter or Ctrl+click in the pi model and thinking menus to change only the current chat, without saving a new default.
 - Drag local files from the project tree into other Windows apps as copies.
 - Spreadsheet header menus can insert or delete whole rows and columns with undo. New rows and
   columns inherit the selected dimensions and formatting. The operation adjusts formulas and
@@ -17,6 +18,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Changed
 
+- Updated the Zed base from 1.30.2 to 1.31.0.
 - Updated the bundled pi agent to 1.8.0.
 - The composer groups pi models by provider and keeps favorites at the top.
 - Removed the Zed trial upsell reset commands and hid agent review actions from the command palette.

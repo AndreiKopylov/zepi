@@ -19,7 +19,7 @@ use gpui::{App, AppContext as _, Entity, Task};
 use language_model::{ApiKey, EnvVar, GOOGLE_AI_API_URL};
 use project::{
     Project,
-    agent_server_store::{AgentId, AllAgentServersSettings},
+    agent_server_store::{AgentId, AllAgentServersSettings, ResolvedAgentServerCommand},
 };
 use settings::{AgentConfigOptionValue, SettingsStore, update_settings_file};
 use std::{path::Path, rc::Rc, sync::Arc};
@@ -338,7 +338,7 @@ impl AgentServer for CustomAgentServer {
                         let beside = root.join("agent.exe");
                         beside.is_file().then_some(beside)
                     });
-                match agent_exe {
+                let command = match agent_exe {
                     Some(agent) => project::agent_server_store::AgentServerCommand {
                         path: agent.into(),
                         args: vec![],
@@ -369,7 +369,8 @@ impl AgentServer for CustomAgentServer {
                             env: Some(extra_env),
                         }
                     }
-                }
+                };
+                ResolvedAgentServerCommand::without_installation_lease(command)
             } else {
                 store
                     .update(cx, |store, cx| {
