@@ -4,6 +4,12 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Dragging a spreadsheet scrollbar no longer extends the blank grid. Scrolling past the edge grows it gradually, and the initial horizontal range leaves only one spare column.
+
 ## [0.0.13] - 2026-12-03
 
 ### Added
