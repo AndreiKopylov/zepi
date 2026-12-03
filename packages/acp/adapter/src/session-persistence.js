@@ -1,5 +1,6 @@
-import {closeSync, existsSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync} from 'node:fs';
+import {closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, unlinkSync, writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {dirname} from 'node:path';
 
 /** Zepi retains command-only tasks. Export through pi's public journal API once,
  * then let its normal append-only storage own all later writes. No fake model
@@ -12,6 +13,7 @@ export function persistSession(manager) {
   if(!header)throw new Error('Cannot persist a task without a pi session header.');
   const leaf=manager.getLeafId();
   const temporary=`${path}.${randomUUID()}.tmp`;
+  mkdirSync(dirname(path),{recursive:true,mode:0o700});
   const fd=openSync(temporary,'wx',0o600);
   try {
     writeFileSync(fd,[header,...manager.getEntries()].map(entry=>JSON.stringify(entry)).join('\n')+'\n');

@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createInterface} from 'node:readline';
 import {PassThrough} from 'node:stream';
-import {client, methods} from '@agentclientprotocol/sdk';
+import {client, methods, type SessionConfigOption} from '@agentclientprotocol/sdk';
 import {startZepiAgent} from '../src/server.ts';
 import {call, fixtureModel, type FixtureStep} from './fixture-model.ts';
 import {ModelRuntime} from '@earendil-works/pi-coding-agent';
@@ -43,9 +43,16 @@ test('provider sign-in accepts only the active prompt response and clears cancel
   assert.deepEqual(events.at(-1), {clearPrompt: 4});
 });
 
-// The model config option carries a list; the ACP union type hides it behind a discriminated type.
-const modelValues = (options: typeof undefined | readonly {id: string; [key: string]: unknown}[]) =>
-  ((options ?? []).find(option => option.id === 'model') as {options?: {value: string}[]} | undefined)?.options?.map(option => option.value) ?? [];
+const modelGroups = (options?: readonly SessionConfigOption[] | null) => {
+  const model = options?.find(option => option.id === 'model');
+  assert.ok(model?.type === 'select');
+  return model.options.map(group => {
+    assert.ok('options' in group);
+    return group;
+  });
+};
+const modelValues = (options?: readonly SessionConfigOption[] | null) =>
+  modelGroups(options).flatMap(group => group.options.map(option => option.value));
 
 test('model defaults flow through ACP selection and pi compaction after reload', {timeout:30_000}, async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'zepi-model-settings-')));
@@ -73,8 +80,9 @@ test('model defaults flow through ACP selection and pi compaction after reload',
     const checkModelLabel = (options: typeof task.configOptions) => {
       const model = options?.find(option => option.id === 'model');
       assert.equal(model?.currentValue, key);
-      const choices = (model as {options?: {value: string; name: string; description?: string}[]} | undefined)?.options;
-      const choice = choices?.find(option => option.value === key);
+      const group = modelGroups(options).find(group => group.group === 'zepi-fixture');
+      assert.equal(group?.name, 'Local deterministic test fixture');
+      const choice = group?.options.find(option => option.value === key);
       assert.equal(choice?.name, 'Scripted (no inference)');
       assert.equal(choice?.description, 'Local deterministic test fixture · Vision');
     };
@@ -94,6 +102,47 @@ test('model defaults flow through ACP selection and pi compaction after reload',
     assert.equal(model.requests(),3);
     const next = await connection.agent.request(methods.agent.session.new,{cwd:dir,mcpServers:[]});
     assert.equal(level(next.configOptions),'low');
+  } finally {await server.agent.dispose();connection.close();server.connection.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test('model selection publishes updated context usage without another prompt', {timeout:30_000}, async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'zepi-model-usage-')));
+  await writeFile(join(dir, 'settings.json'), JSON.stringify({
+    defaultProvider:'zepi-fixture', defaultModel:'scripted', cacheWarming:'off', compaction:{enabled:false},
+  }));
+  const model = await fixtureModel(dir, [() => 'A fixture response.']);
+  model.runtime.registerProvider('usage-fixture', {
+    api:'openai-completions', baseUrl:'https://example.invalid/v1', apiKey:'fixture-key',
+    models:['small','backup'].map(id => ({id, name:id, reasoning:false, input:['text' as const], contextWindow:32000, maxTokens:2048,
+      cost:{input:0, output:0, cacheRead:0, cacheWrite:0}})),
+  });
+  const toAgent = new TransformStream(), toClient = new TransformStream();
+  const server = await startZepiAgent(dir, join(dir,'sessions'), {readable:toAgent.readable,writable:toClient.writable}, model.runtime);
+  const usage: {used:number; size:number}[] = [];
+  let notify: (() => void) | undefined;
+  const connection = client({name:'model-usage-test'})
+    .onNotification(methods.client.session.update, ({params}) => {
+      if (params.update.sessionUpdate === 'usage_update') {
+        usage.push({used:params.update.used, size:params.update.size});
+        notify?.();
+      }
+    }).connect({readable:toClient.readable,writable:toAgent.writable});
+  const nextUsage = () => new Promise<void>(resolve => {notify = () => {notify = undefined; resolve();};});
+  try {
+    await connection.agent.request(methods.agent.initialize,{protocolVersion:1,clientCapabilities:{}});
+    const {sessionId, configOptions} = await connection.agent.request(methods.agent.session.new,{cwd:dir,mcpServers:[]});
+    const groups = modelGroups(configOptions);
+    const usageGroups = groups.filter(group => group.group === 'usage-fixture');
+    assert.deepEqual(usageGroups.map(group => group.options.map(option => option.value).sort()), [['usage-fixture/backup', 'usage-fixture/small']]);
+    assert.ok(groups.some(group => group.group === 'zepi-fixture' && group.options.some(option => option.value === 'zepi-fixture/scripted')));
+    await connection.agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:'Remember this context.'}]});
+    assert.equal(usage.at(-1)?.size, 128000);
+    const updated = nextUsage();
+    await connection.agent.request(methods.agent.session.setConfigOption,{sessionId,configId:'model',value:'usage-fixture/small'});
+    await updated;
+    assert.equal(usage.at(-1)?.size, 32000);
+    assert.ok((usage.at(-1)?.used ?? 0) > 0);
+    assert.equal(model.requests(), 1);
   } finally {await server.agent.dispose();connection.close();server.connection.close();await rm(dir,{recursive:true,force:true});}
 });
 
@@ -177,14 +226,14 @@ test('models.json edits reach an open session without restarting it', {timeout:3
     .onNotification(methods.client.session.update, ({params}) => {
       const update = params.update;
       if (update.sessionUpdate === 'config_option_update') {
-        updates.push(modelValues(update.configOptions as never));
+        updates.push(modelValues(update.configOptions));
       }
     })
     .connect({readable:toClient.readable,writable:toAgent.writable});
   try {
     await connection.agent.request(methods.agent.initialize,{protocolVersion:1,clientCapabilities:{}});
     const task = await connection.agent.request(methods.agent.session.new,{cwd:dir,mcpServers:[]});
-    const values: string[] = modelValues(task.configOptions as never);
+    const values = modelValues(task.configOptions);
     assert.ok(values.some((value: string) => value.includes('first')), `initial model list: ${values.join(', ')}`);
     assert.equal(values.some((value: string) => value.endsWith('/added')), false);
 

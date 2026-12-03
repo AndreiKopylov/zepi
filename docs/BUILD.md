@@ -6,7 +6,7 @@
 - VS 2022 Build Tools: **MSVC v143 x64/x86**, its **Spectre libraries**, and **Windows SDK 10.0.26100**.
   The full C++ workload is not required. The Windows scripts set `INCLUDE`, `LIB`, and `PATH`
   directly; check their MSVC path if your toolset version differs.
-- Rust **1.98.1** (the toolchain pin is read from `native/zed.json`), Node **22.19+**, Python
+- Rust **1.100.0** (the toolchain pin is read from `native/zed.json`), Node **22.19+**, Python
   **3.10+**, CMake, and NASM. Bun is needed on `PATH` for tests; `build-agent.cmd` uses its own
   pinned Bun from `native/bun.json`.
 

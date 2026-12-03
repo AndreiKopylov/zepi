@@ -2,7 +2,7 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "@earendil-works/pi-coding-agent";
 export class ChildCleanupFailure extends Error {
     remainingChildren;
     constructor(remainingChildren) {
@@ -332,14 +332,15 @@ export function createTrackedBashOperations(slot, shellPath, deps, onCleanupFail
             if (signal?.aborted)
                 throw new Error("aborted");
             const shell = getShellConfig(shellPath);
-            const stdin = shell.commandTransport === "stdin";
+            const transport = shell.commandTransport ?? "argv";
+            const stdin = transport === "stdin";
             const lease = slot.beginSpawn();
             let child;
             try {
-                child = spawn(shell.shell, stdin ? shell.args : [...shell.args, command], {
+                child = spawn(shell.shell, transport === "argv" ? [...shell.args, command] : shell.args, {
                     cwd,
                     detached: process.platform !== "win32",
-                    env,
+                    env: transport === "env" ? { ...(env ?? process.env), [SHELL_COMMAND_ENV_VAR]: command } : env,
                     stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
                     windowsHide: true,
                 });

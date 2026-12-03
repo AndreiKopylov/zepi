@@ -1,5 +1,6 @@
 use gridcraft_calc::{Calc, Key};
 use gridcraft_core::CellRef;
+use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Workbook};
 
 pub(crate) fn fill_missing_formulas(wb: &mut Workbook) {
@@ -43,6 +44,23 @@ pub(crate) fn recalculate_changes(calc: &mut Calc, wb: &mut Workbook, changed: &
     {
         calc.cells_changed(wb, changed);
     }
+}
+
+pub(crate) fn recalculate_row_visibility(calc: &mut Calc, wb: &mut Workbook) {
+    if wb.calc.mode == CalcMode::Manual {
+        return;
+    }
+    let changed: Vec<Key> = wb.sheets.iter().enumerate().flat_map(|(index, sheet)| {
+        sheet.cells.iter().filter_map(move |(at, cell)| {
+            let expr = cell.formula.as_ref()?.expr_arc()?;
+            let mut uses_visibility = false;
+            expr.walk(&mut |node| {
+                uses_visibility |= matches!(node, Expr::Call(name, _) if name == "SUBTOTAL" || name == "AGGREGATE");
+            });
+            uses_visibility.then_some((index, at))
+        })
+    }).collect();
+    recalculate_changes(calc, wb, &changed);
 }
 
 #[cfg(test)]

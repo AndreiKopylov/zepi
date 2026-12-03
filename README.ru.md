@@ -75,7 +75,7 @@ win-build.cmd                      # cargo build -p zed --bin zepi --profile rel
 python scripts\win-run.py          # запуск собранного exe
 ```
 
-Нужны MSVC v143 + Windows SDK, Rust 1.98.1, Node >= 22, Python 3.10+, cmake и nasm.
+Нужны MSVC v143 + Windows SDK, Rust 1.100.0, Node >= 22, Python 3.10+, cmake и nasm.
 
 ## Настройки
 
