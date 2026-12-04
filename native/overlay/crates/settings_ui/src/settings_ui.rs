@@ -2,6 +2,8 @@ mod components;
 mod page_data;
 pub mod pages;
 mod pi_browser_settings;
+#[cfg(windows)]
+mod pi_voice_settings;
 mod pi_settings;
 
 use anyhow::{Context as _, Result};
@@ -944,6 +946,8 @@ fn active_language_mut() -> Option<std::sync::RwLockWriteGuard<'static, Option<S
 pub struct SettingsWindow {
     pub(crate) pi_settings: Option<Entity<pi_settings::PiSettingsView>>,
     pub(crate) pi_browser_settings: Option<Entity<pi_browser_settings::PiBrowserSettingsView>>,
+    #[cfg(windows)]
+    pub(crate) pi_voice_settings: Option<Entity<pi_voice_settings::PiVoiceSettingsView>>,
     title_bar: Option<Entity<PlatformTitleBar>>,
     original_window: Option<WindowHandle<MultiWorkspace>>,
     files: Vec<(SettingsUiFile, FocusHandle)>,
@@ -1978,6 +1982,9 @@ impl SettingsWindow {
 
             pi_settings: None,
             pi_browser_settings: None,
+            #[cfg(windows)]
+            pi_voice_settings: audio::zepi_voice::directory()
+                .map(|root| cx.new(|_| pi_voice_settings::PiVoiceSettingsView::new(root))),
         };
 
         this.pi_settings = std::env::var_os("ZEPI_ROOT")
@@ -5362,6 +5369,8 @@ pub mod test {
 
                 pi_settings: None,
                 pi_browser_settings: None,
+                #[cfg(windows)]
+                pi_voice_settings: None,
             }
         }
     }

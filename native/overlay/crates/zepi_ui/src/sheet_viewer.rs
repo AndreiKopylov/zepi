@@ -564,9 +564,29 @@ struct SheetScrollInner {
     viewport: gpui::Size<Pixels>,
     max_offset: Point<Pixels>,
     zoom: f32,
+    extent_anchor: (f32, f32),
 }
 
 impl SheetScrollHandle {
+    fn reset(&self) {
+        let mut inner = self.0.borrow_mut();
+        inner.offset = Point::default();
+        inner.extent_anchor = (0.0, 0.0);
+    }
+
+    fn reserve_beyond_edge(&self, x: f32, y: f32) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let old = inner.extent_anchor;
+        let zoom = inner.zoom.max(0.1);
+        if x > f32::from(inner.max_offset.x) / zoom {
+            inner.extent_anchor.0 = old.0.max(x);
+        }
+        if y > f32::from(inner.max_offset.y) / zoom {
+            inner.extent_anchor.1 = old.1.max(y);
+        }
+        inner.extent_anchor != old
+    }
+
     fn pos(&self) -> (f32, f32) {
         let inner = self.0.borrow();
         let zoom = inner.zoom.max(0.1);
@@ -973,7 +993,7 @@ impl SheetView {
     fn select_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
         if self.sheet != sheet {
             self.sheet = sheet;
-            self.scroll.set_pos(0.0, 0.0);
+            self.scroll.reset();
             let (row, col) = self.used_bounds(cx);
             self.sel_row = self.sel_row.min(row);
             self.sel_col = self.sel_col.min(col);
@@ -1463,7 +1483,11 @@ impl SheetView {
                 (start + size - viewport).max(scroll)
             }
         };
-        self.scroll.set_pos(offset(SheetAxis::Column, col, sx, view_w), offset(SheetAxis::Row, row, sy, view_h));
+        self.scroll_to(
+            sheet,
+            offset(SheetAxis::Column, col, sx, view_w),
+            offset(SheetAxis::Row, row, sy, view_h),
+        );
     }
 
     fn start_edit(&mut self, replacement: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1874,16 +1898,29 @@ impl SheetView {
 
     fn content_size(&self, sheet: &Sheet, viewport: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
         let used = sheet.used_range().map_or(CellRef::new(0, 0), |range| range.end);
-        let (x, y) = self.scroll.pos();
-        let extent = |axis: SheetAxis, last: u32, offset, viewport: Pixels| {
+        let (x, y) = self.scroll.0.borrow().extent_anchor;
+        let extent = |axis: SheetAxis, last: u32, anchor, viewport: Pixels| {
+            let viewport = f32::from(viewport) / self.zoom;
             let used_end = axis.position(sheet, last + 1) as f32;
             let sheet_end = axis.position(sheet, axis.max()) as f32;
-            px(scroll_extent(used_end, offset, f32::from(viewport) / self.zoom, sheet_end) * self.zoom)
+            let spare = match axis {
+                SheetAxis::Column => sheet.col_width((last + 1).min(MAX_COLS - 1)),
+                SheetAxis::Row => viewport,
+            };
+            px(scroll_extent(used_end, anchor, viewport, spare, sheet_end) * self.zoom)
         };
         gpui::size(
-            extent(SheetAxis::Column, used.col.max(self.sel_col), x, viewport.width),
-            extent(SheetAxis::Row, used.row.max(self.sel_row), y, viewport.height),
+            extent(SheetAxis::Column, used.col, x, viewport.width),
+            extent(SheetAxis::Row, used.row, y, viewport.height),
         )
+    }
+
+    fn scroll_to(&self, sheet: &Sheet, x: f32, y: f32) {
+        if self.scroll.reserve_beyond_edge(x, y) {
+            let viewport = self.scroll.viewport().size;
+            self.scroll.set_metrics(viewport, self.content_size(sheet, viewport), self.zoom);
+        }
+        self.scroll.set_pos(x, y);
     }
 
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1903,9 +1940,11 @@ impl SheetView {
         } else {
             (f32::from(delta.x), f32::from(delta.y))
         };
-        let (sx, sy) = self.scroll.pos();
-        self.scroll.set_pos(sx - dx / self.zoom, sy - dy / self.zoom);
-        cx.notify();
+        if let Some(sheet) = self.worksheet(cx) {
+            let (sx, sy) = self.scroll.pos();
+            self.scroll_to(sheet, sx - dx / self.zoom, sy - dy / self.zoom);
+            cx.notify();
+        }
     }
 
     fn cell_at(&self, pos: Point<gpui::Pixels>, cx: &App) -> Option<(u32, u32)> {
@@ -1927,9 +1966,9 @@ impl SheetView {
     }
 }
 
-fn scroll_extent(used_end: f32, offset: f32, viewport: f32, sheet_end: f32) -> f32 {
-    // Keep a spare viewport without compressing the scrollbar to the size of the entire sheet.
-    (used_end.max(offset + viewport) + viewport).min(sheet_end)
+fn scroll_extent(used_end: f32, anchor: f32, viewport: f32, spare: f32, sheet_end: f32) -> f32 {
+    // Keep the thumb at the end when scrolling into new space instead of adding a viewport.
+    (used_end.max(viewport) + spare).max(anchor + viewport).min(sheet_end)
 }
 
 fn typed_cell_text(event: &KeyDownEvent) -> Option<&str> {
@@ -2185,10 +2224,51 @@ mod tests {
 
     #[test]
     fn scroll_extent_adds_blank_space_and_stops_at_sheet_end() {
-        assert_eq!(scroll_extent(20.0, 0.0, 100.0, 1000.0), 200.0);
-        assert_eq!(scroll_extent(20.0, 100.0, 100.0, 1000.0), 300.0);
-        assert_eq!(scroll_extent(500.0, 100.0, 100.0, 1000.0), 600.0);
-        assert_eq!(scroll_extent(500.0, 880.0, 100.0, 1000.0), 1000.0);
+        assert_eq!(scroll_extent(20.0, 0.0, 100.0, 100.0, 1000.0), 200.0);
+        assert_eq!(scroll_extent(20.0, 124.0, 100.0, 100.0, 1000.0), 224.0);
+        assert_eq!(scroll_extent(500.0, 100.0, 100.0, 100.0, 1000.0), 600.0);
+        assert_eq!(scroll_extent(500.0, 100.0, 100.0, 24.0, 1000.0), 524.0);
+        assert_eq!(scroll_extent(20.0, 0.0, 100.0, 24.0, 1000.0), 124.0);
+        assert_eq!(scroll_extent(500.0, 930.0, 100.0, 100.0, 1000.0), 1000.0);
+    }
+
+    #[test]
+    fn scrollbar_drag_does_not_open_more_blank_space() {
+        let scroll = SheetScrollHandle::default();
+        let viewport = gpui::size(px(100.0), px(100.0));
+        let update_metrics = || {
+            let (x, y) = scroll.0.borrow().extent_anchor;
+            let extent = |anchor, spare| px(scroll_extent(20.0, anchor, 100.0, spare, 350.0));
+            scroll.set_metrics(viewport, gpui::size(extent(x, 24.0), extent(y, 100.0)), 1.0);
+        };
+
+        update_metrics();
+        for _ in 0..3 {
+            scroll.set_offset(Point::new(px(-400.0), px(-400.0)));
+            update_metrics();
+            assert_eq!(scroll.pos(), (24.0, 100.0));
+        }
+        assert!(!scroll.reserve_beyond_edge(24.0, 80.0));
+        for y in [124.0, 148.0, 172.0] {
+            assert!(scroll.reserve_beyond_edge(24.0, y));
+            update_metrics();
+            scroll.set_pos(24.0, y);
+            assert_eq!(scroll.pos(), (24.0, y));
+            assert_eq!(scroll.max_offset(), Point::new(px(24.0), px(y)));
+        }
+
+        scroll.set_offset(Point::new(px(-400.0), px(-400.0)));
+        update_metrics();
+        assert_eq!(scroll.pos(), (24.0, 172.0));
+        assert!(scroll.reserve_beyond_edge(24.0, 400.0));
+        update_metrics();
+        scroll.set_pos(24.0, 400.0);
+        assert_eq!(scroll.pos(), (24.0, 250.0));
+
+        scroll.reset();
+        update_metrics();
+        assert_eq!(scroll.pos(), (0.0, 0.0));
+        assert_eq!(scroll.max_offset(), Point::new(px(24.0), px(100.0)));
     }
 
     #[test]

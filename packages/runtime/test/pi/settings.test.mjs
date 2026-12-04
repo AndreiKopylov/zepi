@@ -8,7 +8,8 @@ async function assertPrivateMode(path) {
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { browserEnvironment } from "../../src/browser/config.mjs";
 import { createPiSettings, checkPiUpdate, bundledVersion } from "../../src/pi/settings.mjs";
 
 async function fixture(t) {
@@ -322,9 +323,14 @@ test("browser settings are global and validated", async t => {
   assert.equal(saved.browser.backend, 'browse');
   assert.equal(saved.browser.browseTools, 'execute');
   assert.equal(saved.browser.browseCli, 'C:\\tools\\browse\\');
-  assert.equal(saved.browser.browseDir, join(f.target, 'browse'));
+  assert.equal(saved.browser.browseDir, join(dirname(f.target), 'browse'));
+  assert.equal((await browserEnvironment(f.target)).browseDir, saved.browser.browseDir);
   await assert.rejects(f.bridge.execute({operation:'browser-set', backend:'chromium'}));
   assert.deepEqual((await f.get(f.target,'settings.json')).zepi.browser,
     {backend:'browse', browseTools:'execute', browseCli:'C:\\tools\\browse\\'});
+  const customDir = join(f.target, 'custom-browse');
+  const custom = await f.bridge.execute({operation:'browser-set', browseDir:customDir});
+  assert.equal(custom.browser.browseDir, customDir);
+  assert.equal((await browserEnvironment(f.target)).browseDir, customDir);
   await assertPrivateMode(join(f.target,"settings.json"));
 });
