@@ -4,11 +4,15 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.14] - 2026-12-04
 
 ### Added
 
-- Windows pi chats support local voice dictation into the draft. Settings → AI → Voice input lets you enable dictation and download both engines (CPU and NVIDIA CUDA) with one shared model.
+- Dictate into the pi chat draft on Windows with offline Whisper speech recognition for Russian and English. In **Settings → AI → Voice input**, you can choose the folder, download both engines (CPU and NVIDIA CUDA) with one shared model, and check for and install Whisper updates on demand.
+
+### Changed
+
+- New Voice input and Browser use downloads default to `%LOCALAPPDATA%\Zepi\voice` and `%LOCALAPPDATA%\Zepi\browse`, respectively. Existing files are not moved, and explicitly configured paths are unchanged.
 
 ### Fixed
 
