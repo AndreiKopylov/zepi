@@ -13,6 +13,7 @@ All notable changes to Zepi are documented here. The format follows
 ### Fixed
 
 - Dragging a spreadsheet scrollbar no longer extends the blank grid. Scrolling past the edge grows it gradually, and the initial horizontal range leaves only one spare column.
+- The stdio MCP tool cache no longer reuses schemas from a different server configuration. Entries expire after 30 days and are removed when the ACP agent starts.
 
 ## [0.0.13] - 2026-12-03
 
