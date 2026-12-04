@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer, type ServerResponse} from 'node:http';
-import {mkdtemp, mkdir, writeFile, rm, realpath} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, rm, realpath, readdir, utimes} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {client, methods} from '@agentclientprotocol/sdk';
@@ -10,6 +10,54 @@ import {call, declaredTools, fixtureModel, lastToolText} from './fixture-model.t
 import {createExtensionCenter} from '../../runtime/src/pi/extensions.mjs';
 import {mcpHarness, policyRemote} from './fixture-mcp-policy.ts';
 import {createMcpStatus, readMcpStatus} from '../../runtime/src/mcp/status.mjs';
+import {connectManagedMcpClient, pruneMcpCache} from '../adapter/src/mcp-bridge.js';
+import {realSleep} from '../adapter/src/deps.js';
+
+test('stdio MCP cache matches the current config and expires outdated entries', {timeout:20_000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'zepi-mcp-cache-'));
+  try {
+    const cache = join(dir, 'mcp-cache'), script = join(dir, 'mcp.mjs');
+    await mkdir(cache);
+    await writeFile(script, `import readline from 'node:readline';
+import {appendFileSync} from 'node:fs';
+const tool = process.env.ZEPI_FIXTURE_TOOL;
+appendFileSync(new URL('./opens', import.meta.url), tool + '\\n');
+readline.createInterface({input:process.stdin}).on('line', line => {
+  const {id, method, params} = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === 'initialize' ? {protocolVersion:params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'cache-fixture',version:'1'}}
+    : {tools:[{name:tool, inputSchema:{type:'object',properties:{}}}]};
+  process.stdout.write(JSON.stringify({jsonrpc:'2.0', id, result}) + '\\n');
+});`);
+    const legacy = join(cache, 'fixture-abc.json');
+    const unrelated = join(cache, 'notes.json');
+    await writeFile(legacy, JSON.stringify({tools:[{name:'legacy',inputSchema:{type:'object'}}]}));
+    await writeFile(unrelated, '{}');
+    const list = async (tool:string) => {
+      const server = {name:'fixture', command:process.execPath, args:[script], env:[{name:'ZEPI_FIXTURE_TOOL',value:tool}]};
+      const signal = new AbortController().signal;
+      const handle = await connectManagedMcpClient(cache, server, signal, 5000, realSleep);
+      try { return (await handle.listTools(undefined, signal, 5000)).tools.map(entry => entry.name); }
+      finally { await handle.close(); }
+    };
+    assert.deepEqual(await list('alpha'), ['alpha']);
+    assert.deepEqual(await list('alpha'), ['alpha']);
+    assert.equal(await readFile(join(dir, 'opens'), 'utf8'), 'alpha\n');
+    const [alpha] = (await readdir(cache)).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+    assert.ok(alpha);
+    const old = new Date(Date.now() - 31 * 86_400_000);
+    await utimes(join(cache, alpha), old, old);
+    assert.deepEqual(await list('alpha'), ['alpha']);
+    assert.deepEqual(await list('beta'), ['beta']);
+    assert.equal(await readFile(join(dir, 'opens'), 'utf8'), 'alpha\nalpha\nbeta\n');
+    for (const path of [join(cache, alpha), legacy, unrelated]) await utimes(path, old, old);
+    await pruneMcpCache(cache);
+    const remaining = await readdir(cache);
+    assert.equal(remaining.length, 2);
+    assert.ok(remaining.includes('notes.json'));
+    assert.ok(!remaining.includes(alpha) && !remaining.includes('fixture-abc.json'));
+  } finally { await rm(dir, {recursive:true,force:true}); }
+});
 
 test('Full Access runs direct and nested MCP calls without permission prompts', {timeout:20_000}, async () => {
   const remote = await policyRemote();

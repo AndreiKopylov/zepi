@@ -1,8 +1,10 @@
 // Adapted for Zepi from @automatalabs/pi-acp 0.9.4 (Apache-2.0). See ../LICENSE.
 // Zepi MCP configuration v1
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { spawn as spawnChild } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { getMcpToolExposure } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/mcp-servers.js";
 import { createMcpResultSchema } from "@earendil-works/pi-mcp";
 import { toToolExposure } from "../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js";
@@ -313,32 +315,45 @@ function killProcessTree(pid) {
         }
     } catch { /* already gone */ }
 }
-function configHash(server) {
-    const json = JSON.stringify([server.command, server.args, server.url, server.type]);
-    let h = 5381;
-    for (let i = 0; i < json.length; i++) h = ((h << 5) + h + json.charCodeAt(i)) | 0;
-    return (h >>> 0).toString(36);
+const MCP_CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
+
+function cacheFile(directory, server) {
+    const cwd = server[Symbol.for("zepi.pi.mcp.options")]?.cwd ?? process.cwd();
+    const config = JSON.stringify([server.name, server.command, server.args, server.env, cwd]);
+    return join(directory, `${createHash("sha256").update(config).digest("hex")}.json`);
 }
-function cacheDir() {
-    const base = process.env.ZEPI_PI_CONFIG_DIR
-        ?? join(process.env.LOCALAPPDATA ?? "", "Zepi", "pi");
-    return join(base, "mcp-cache");
-}
-function readCache(name, hash) {
-    try { return JSON.parse(readFileSync(join(cacheDir(), `${name}-${hash}.json`), "utf8")); } catch { /* fall back to any cache for this server */ }
+
+export async function pruneMcpCache(directory) {
+    const cutoff = Date.now() - MCP_CACHE_TTL_MS;
     try {
-        const file = readdirSync(cacheDir()).find(f => f.startsWith(`${name}-`) && f.endsWith(".json"));
-        if (file) return JSON.parse(readFileSync(join(cacheDir(), file), "utf8"));
-    } catch { /* no cache */ }
+        if (!(await lstat(directory)).isDirectory()) return;
+        for (const name of await readdir(directory)) {
+            // Old cache keys used a server name and a short base-36 hash.
+            if (!/^(?:[0-9a-f]{64}|[A-Za-z0-9_-]+-[0-9a-z]{1,7})\.json$/.test(name)) continue;
+            const path = join(directory, name);
+            try {
+                const info = await lstat(path);
+                if (info.isFile() && info.mtimeMs <= cutoff) await unlink(path);
+            } catch { /* Cache maintenance must not interfere with sessions. */ }
+        }
+    } catch { /* The cache may not exist yet. */ }
+}
+
+function readCache(path) {
+    try {
+        const info = lstatSync(path);
+        if (!info.isFile() || Date.now() - info.mtimeMs >= MCP_CACHE_TTL_MS) return null;
+        const cache = JSON.parse(readFileSync(path, "utf8"));
+        if (Array.isArray(cache?.tools)) return cache;
+    } catch { /* Cache misses are recoverable. */ }
     return null;
 }
-function writeCache(name, hash, data) {
-    try { mkdirSync(cacheDir(), { recursive: true }); writeFileSync(join(cacheDir(), `${name}-${hash}.json`), JSON.stringify(data)); } catch { /* best effort */ }
+
+function writeCache(path, data) {
+    try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(data)); } catch { /* best effort */ }
 }
-function lazyEligible(server) {
-    return !("type" in server);
-}
-function makeLazyHandle(server, hash, signal, timeoutMs, sleep, binding, cache) {
+
+function makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache) {
     let real;
     let connecting;
     let toolsChangedHandler;
@@ -369,7 +384,7 @@ function makeLazyHandle(server, hash, signal, timeoutMs, sleep, binding, cache) 
                 lastUsed = Date.now(); arm();
                 try {
                     const listed = await handle.listTools(undefined, signal, timeoutMs);
-                    writeCache(server.name, hash, { tools: listed.tools, instructions: handle.getInstructions?.() });
+                    writeCache(path, { tools: listed.tools, instructions: handle.getInstructions?.() });
                 } catch { /* keep old cache */ }
                 failures = 0; openUntil = 0;
                 return handle;
@@ -414,17 +429,16 @@ function makeLazyHandle(server, hash, signal, timeoutMs, sleep, binding, cache) 
     };
 }
 // Per-session connection: pi owns reload reuse; we only add lazy codemode + schema cache.
-export async function connectManagedMcpClient(server, signal, timeoutMs, sleep, binding) {
-    const hash = configHash(server);
-    const cache = lazyEligible(server) ? readCache(server.name, hash) : null;
-    if (cache) return makeLazyHandle(server, hash, signal, timeoutMs, sleep, binding, cache);
+export async function connectManagedMcpClient(directory, server, signal, timeoutMs, sleep, binding) {
+    if ("type" in server) return connectDefaultMcpClient(server, signal, timeoutMs, sleep, binding);
+    const path = cacheFile(directory, server);
+    const cache = readCache(path);
+    if (cache) return makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache);
     const handle = await connectDefaultMcpClient(server, signal, timeoutMs, sleep, binding);
-    if (lazyEligible(server)) {
-        try {
-            const listed = await handle.listTools(undefined, signal, timeoutMs);
-            writeCache(server.name, hash, { tools: listed.tools, instructions: handle.getInstructions?.() });
-        } catch { /* cache optional */ }
-    }
+    try {
+        const listed = await handle.listTools(undefined, signal, timeoutMs);
+        writeCache(path, { tools: listed.tools, instructions: handle.getInstructions?.() });
+    } catch { /* cache optional */ }
     return handle;
 }
 function safeToken(value) {

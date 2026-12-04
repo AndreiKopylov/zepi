@@ -797,6 +797,9 @@ impl PermissionSelection {
 }
 
 
+#[cfg(all(windows, feature = "audio"))]
+mod zepi_voice;
+
 pub struct ThreadView {
     pub(crate) root_thread_id: ThreadId,
     pub session_id: acp_v2::SessionId,
@@ -861,6 +864,8 @@ pub struct ThreadView {
     pub _subscriptions: Vec<Subscription>,
     pub message_editor: Entity<MessageEditor>,
     zepi_verification: crate::zepi_verification::State,
+    #[cfg(all(windows, feature = "audio"))]
+    zepi_voice: zepi_voice::VoiceState,
     pub(crate) zepi_pi_ui: crate::zepi_pi_ui::PiUiState,
     zepi_editor_instance: String,
     zepi_editor_revision: u64,
@@ -1360,6 +1365,19 @@ impl ThreadView {
             }
         }
 
+        #[cfg(all(windows, feature = "audio"))]
+        if agent_id.as_ref() == "zepi-pi" {
+            use audio::zepi_voice::Availability;
+
+            Availability::init(cx);
+            subscriptions.push(cx.observe_global::<Availability>(|this, cx| {
+                if !Availability::get(cx) {
+                    this.cancel_voice_input(cx);
+                }
+                cx.notify();
+            }));
+        }
+
         subscriptions.push(cx.observe(&message_editor, |this, editor, cx| {
             this.zepi_publish_editor(cx);
             if editor.read(cx).editor().read(cx).read_only(cx) {
@@ -1462,6 +1480,8 @@ impl ThreadView {
             message_editor,
             zepi_pi_ui: Default::default(),
             zepi_verification: Default::default(),
+            #[cfg(all(windows, feature = "audio"))]
+            zepi_voice: Default::default(),
             zepi_editor_instance: uuid::Uuid::new_v4().to_string(),
             zepi_editor_revision: 0,
             zepi_last_editor_text: None,
@@ -6239,6 +6259,8 @@ impl ThreadView {
             .relative()
             .on_action(cx.listener(Self::handle_message_editor_move_up))
             .map(|this| {
+                #[cfg(all(windows, feature = "audio"))]
+                let this = this.on_action(cx.listener(Self::cancel_voice_action));
                 if has_messages {
                     this.on_action(cx.listener(Self::expand_message_editor))
                         .flex_none()
@@ -6359,6 +6381,11 @@ impl ThreadView {
                                         None => this
                                             .children(self.mode_selector.clone())
                                             .children(self.model_selector.clone()),
+                                    })
+                                    .map(|this| {
+                                        #[cfg(all(windows, feature = "audio"))]
+                                        let this = this.children(self.render_voice_input(cx));
+                                        this
                                     })
                                     .child(self.render_send_button(cx)),
                             ),

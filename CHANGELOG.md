@@ -4,6 +4,21 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.14] - 2026-12-04
+
+### Added
+
+- Dictate into the pi chat draft on Windows with offline Whisper speech recognition for Russian and English. In **Settings → AI → Voice input**, you can choose the folder, download both engines (CPU and NVIDIA CUDA) with one shared model, and check for and install Whisper updates on demand.
+
+### Changed
+
+- New Voice input and Browser use downloads default to `%LOCALAPPDATA%\Zepi\voice` and `%LOCALAPPDATA%\Zepi\browse`, respectively. Existing files are not moved, and explicitly configured paths are unchanged.
+
+### Fixed
+
+- Dragging a spreadsheet scrollbar no longer extends the blank grid. Scrolling past the edge grows it gradually, and the initial horizontal range leaves only one spare column.
+- The stdio MCP tool cache no longer reuses schemas from a different server configuration. Entries expire after 30 days and are removed when the ACP agent starts.
+
 ## [0.0.13] - 2026-12-03
 
 ### Added

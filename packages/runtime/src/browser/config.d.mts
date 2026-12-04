@@ -1,1 +1,2 @@
+export function defaultBrowseDirectory(directory: string): string;
 export function browserEnvironment(directory: string): Promise<{ backend: 'browse'; browseDir: string; browseTools: 'plain' | 'execute'; browseCli: string }>;
