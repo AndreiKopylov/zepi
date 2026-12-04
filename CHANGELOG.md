@@ -6,6 +6,10 @@ All notable changes to Zepi are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Windows pi chats support local voice dictation into the draft. Settings → AI → Voice input lets you enable dictation and download both engines (CPU and NVIDIA CUDA) with one shared model.
+
 ### Fixed
 
 - Dragging a spreadsheet scrollbar no longer extends the blank grid. Scrolling past the edge grows it gradually, and the initial horizontal range leaves only one spare column.

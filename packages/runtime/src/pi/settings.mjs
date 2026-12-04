@@ -4,6 +4,7 @@ import { readFile, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { installBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
+import { defaultBrowseDirectory } from "../browser/config.mjs";
 import {httpProxyStatus, mergeHttpProxy, PiHttpSettingsError} from './http-settings.mjs';
 import {refreshModelCatalogs} from './model-catalog.mjs';
 import {connectionRevision, projectConnections, normalizeModelIds, connectionEndpoint, fetchConnectionModels, resolveDraftKey, specEntry} from './custom-models.mjs';
@@ -65,7 +66,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
 
   async function browserStatus() {
     const config = (await readJson(join(directory, "settings.json"), {})).zepi?.browser ?? {};
-    return { backend: "browse", browseCli: config.browseCli ?? "", browseDir: config.browseDir ?? join(directory, "browse"), browseTools: config.browseTools === "plain" ? "plain" : "execute" };
+    return { backend: "browse", browseCli: config.browseCli ?? "", browseDir: config.browseDir ?? defaultBrowseDirectory(directory), browseTools: config.browseTools === "plain" ? "plain" : "execute" };
   }
 
   async function status(refreshModels = false) {

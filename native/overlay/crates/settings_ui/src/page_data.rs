@@ -9166,6 +9166,17 @@ fn ai_page(_: &App) -> SettingsPage {
                 files: USER,
                 render: crate::pi_browser_settings::render_pi_browser_page,
             }),
+            #[cfg(windows)]
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Voice input".into(),
+                r#type: Default::default(),
+                json_path: Some("ai.pi.voice"),
+                description: Some("Local speech-to-text in the pi chat composer.".into()),
+                search_aliases: &["pi", "voice", "dictation", "microphone", "whisper", "cuda"],
+                in_json: false,
+                files: USER,
+                render: crate::pi_voice_settings::render_pi_voice_page,
+            }),
         ]
         .into_boxed_slice(),
     }
