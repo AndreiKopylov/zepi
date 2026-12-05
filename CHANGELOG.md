@@ -12,6 +12,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- Preserve simultaneous Browser and MCP settings edits, and support Browser install paths containing apostrophes.
 - Show token counts in the pi `/compact` result header and keep the full summary collapsed by default.
 - Run pi `/clone` and `/fork` without starting a chat turn or marking the original thread unread.
 - Do not persist empty pi drafts in thread history. Remove old empty draft records while keeping drafts with text or attachments.

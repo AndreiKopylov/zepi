@@ -1,8 +1,11 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, writeFile, mkdir, rename, rm, copyFile, access } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm, copyFile, access } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { writeJsonAtomically } from "../fs/atomic-json.mjs";
+import { powerShellLiteral } from "../fs/powershell.mjs";
+import { withMcpConfigLock } from "../mcp/config-lock.mjs";
 
 const exec = promisify(execFile);
 const BUN_VERSION = "1.4.4";
@@ -31,14 +34,18 @@ export async function verifyDownload(name, file, sri) {
 const download = (url, dest) => exec("curl", ["-fsSL", "--retry", "2", "-o", dest, url], { timeout: 600000 });
 const systemTar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
 const extractTgz = async (tgz, dest) => { await mkdir(dest, { recursive: true }); await exec(systemTar, ["-xzf", tgz, "-C", dest]); };
-const extractZip = async (zip, dest) => { await mkdir(dest, { recursive: true }); await exec("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${dest}' -Force`], { timeout: 300000 }); };
+const extractZip = async (zip, dest) => {
+  await mkdir(dest, { recursive: true });
+  await exec("powershell", ["-NoProfile", "-Command",
+    `Expand-Archive -LiteralPath ${powerShellLiteral(zip)} -DestinationPath ${powerShellLiteral(dest)} -Force`], { timeout: 300000 });
+};
 
 const readManifest = dir => readFile(join(dir, "browse.json"), "utf8").then(t => JSON.parse(t)).catch(() => null);
 
 async function stopBrowse(dir) {
   // Windows locks running exe files; stop this folder's relay/cli before overwriting.
-  const win = dir.replace(/\//g, "\\").replace(/'/g, "''");
-  const ps = `Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('${win}', [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue`;
+  const win = powerShellLiteral(dir.replace(/\//g, "\\"));
+  const ps = `Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith(${win}, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue`;
   await exec("powershell", ["-NoProfile", "-Command", ps]).catch(() => {});
   await exec("taskkill", ["/F", "/IM", "browse.exe"]).catch(() => {});
 }
@@ -192,23 +199,22 @@ async function readMcpConfig(path) {
 
 async function addBrowseMcp(directory, dir, tools, onlyMissing) {
   const path = join(directory, "mcp.json");
-  const value = await readMcpConfig(path).catch(error => {
-    if (onlyMissing) return null;
-    throw error;
+  return withMcpConfigLock(path, async () => {
+    const value = await readMcpConfig(path).catch(error => {
+      if (onlyMissing) return null;
+      throw error;
+    });
+    if (!value || (onlyMissing && value.mcpServers?.browse)) return false;
+    value.mcpServers ??= {};
+    value.mcpServers.browse = {
+      command: join(dir, "bun.exe"),
+      args: [join(dir, "cli.mjs"), "mcp"],
+      env: { OPENCODE_BROWSER_TOOLS: tools === "execute" ? "execute" : "plain" },
+      exposure: "direct",
+    };
+    await writeJsonAtomically(path, value);
+    return true;
   });
-  if (!value || (onlyMissing && value.mcpServers?.browse)) return false;
-  await mkdir(directory, { recursive: true });
-  value.mcpServers ??= {};
-  value.mcpServers.browse = {
-    command: join(dir, "bun.exe"),
-    args: [join(dir, "cli.mjs"), "mcp"],
-    env: { OPENCODE_BROWSER_TOOLS: tools === "execute" ? "execute" : "plain" },
-    exposure: "direct",
-  };
-  const tmp = path + ".tmp";
-  await writeFile(tmp, JSON.stringify(value, null, 2) + "\n");
-  await rename(tmp, path);
-  return true;
 }
 
 export async function writeBrowseMcp(directory, dir, tools) {
@@ -217,15 +223,18 @@ export async function writeBrowseMcp(directory, dir, tools) {
 
 export async function ensureBrowseMcp(directory, dir, tools) {
   try { await access(join(dir, "cli.mjs")); } catch { return false; }
-  return addBrowseMcp(directory, dir, tools, true);
+  return addBrowseMcp(directory, dir, tools, true).catch(error => {
+    if (error.code === "ELOCKED") return false;
+    throw error;
+  });
 }
 
 export async function removeBrowseMcp(directory) {
   const path = join(directory, "mcp.json");
-  const value = await readMcpConfig(path);
-  if (!value.mcpServers?.browse) return;
-  delete value.mcpServers.browse;
-  const tmp = path + ".tmp";
-  await writeFile(tmp, JSON.stringify(value, null, 2) + "\n");
-  await rename(tmp, path);
+  await withMcpConfigLock(path, async () => {
+    const value = await readMcpConfig(path);
+    if (!value.mcpServers?.browse) return;
+    delete value.mcpServers.browse;
+    await writeJsonAtomically(path, value);
+  });
 }
