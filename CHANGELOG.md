@@ -12,6 +12,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- Retry transient pi session ownership errors and stop the session if its lease can no longer be verified, rather than letting two agents continue the same task.
 - Preserve simultaneous Browser and MCP settings edits, and support Browser install paths containing apostrophes.
 - Show token counts in the pi `/compact` result header and keep the full summary collapsed by default.
 - Run pi `/clone` and `/fork` without starting a chat turn or marking the original thread unread.

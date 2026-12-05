@@ -69,6 +69,7 @@ export class PiSession {
         this.settingsManager = options.settingsManager;
         this.childRegistry = options.childRegistry;
         this.lifecycleController = options.lifecycleController;
+        this.ownership = options.ownership;
         this.supportsCompaction = options.supportsCompaction;
         this.onWedged = options.onWedged;
         const innerAfterToolCall = this.pi.agent.afterToolCall;
@@ -256,6 +257,7 @@ export class PiSession {
         let release;
         try {
             release = await this.mcpBridge.acquireTurnBoundary();
+            this.ownership?.check();
             if (this.closing)
                 throw adapterError("session_busy");
             return await this.applyConfigAtBoundary(configId, value);
@@ -279,10 +281,11 @@ export class PiSession {
         if (held) this.enqueue({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: held } });
         const state = {version: 1, id: turn.zepiId, status: terminalTurnStatus(outcome)};
         try {
+            this.ownership?.check();
             appendZepiEntry(this.manager, TURN_RECORD, state);
         } catch (error) {
             // A result that cannot be retained is not a recoverable success.
-            outcome = {error: unexpectedError(error)};
+            outcome = {error: this.ownership?.signal.aborted ? this.ownership.signal.reason : unexpectedError(error)};
             state.status = "failed";
         }
         this.publishTurnState(state);
@@ -629,6 +632,7 @@ export class PiSession {
         }
         this.runTurnTask(turn, (async () => {
             turn.releaseBoundary = await this.mcpBridge.acquireTurnBoundary();
+            this.ownership?.check();
             if (turn.controller.signal.aborted) {
                 try {
                     if (turn.cleanup)
@@ -674,6 +678,7 @@ export class PiSession {
         return run;
     }
     async performSteer(params) {
+        this.ownership?.check();
         if (this.closing || this.disposed)
             throw adapterError("session_terminated");
         const turn = this.activeTurn;

@@ -298,9 +298,9 @@ test("deleting a pi thread removes only its journal and rejects busy or external
     await assert.rejects(request.request(methods.agent.session.load, {sessionId:first.sessionId,cwd:dir,mcpServers:[]}));
     await request.request(methods.agent.session.close, {sessionId:second.sessionId});
     const {sessionOwners} = await import('../src/session-owner.ts');
-    const unlock = await sessionOwners(dir)(second.sessionId);
+    const ownership = await sessionOwners(dir)(second.sessionId);
     try {await assert.rejects(request.request(methods.agent.session.delete, {sessionId:second.sessionId}), /already open/);}
-    finally {await unlock();}
+    finally {await ownership.release();}
     assert.equal((await request.request(methods.agent.session.list, {})).sessions.length, 1);
     await request.request(methods.agent.session.load, {sessionId:second.sessionId,cwd:dir,mcpServers:[]});
     const prompt = request.request(methods.agent.session.prompt, {sessionId:second.sessionId,prompt:[{type:"text",text:"Wait for completion"}]});

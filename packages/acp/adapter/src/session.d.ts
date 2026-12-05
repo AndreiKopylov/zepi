@@ -2,7 +2,7 @@
 import { type AgentContext, type PromptRequest, type PromptResponse, type SessionUpdate } from "@agentclientprotocol/sdk";
 import type { AgentSession, SessionEntry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { PiAcpDeps } from "./deps.js";
+import type { PiAcpDeps, SessionOwnership } from "./deps.js";
 import type { McpBridge, McpResultProjection } from "./mcp-bridge.js";
 import { type ChildProcessRegistrySlot } from "./child-process-registry.js";
 import type { SteeringRequest, SteeringResponse } from "./steering.js";
@@ -20,6 +20,7 @@ export interface PiSessionOptions {
     settingsManager: SettingsManager;
     childRegistry: ChildProcessRegistrySlot;
     lifecycleController: AbortController;
+    ownership?: SessionOwnership;
     supportsCompaction: boolean;
     onWedged(sessionId: string, session: PiSession, cleanupRetryRequired: boolean): Promise<void>;
 }
@@ -37,6 +38,7 @@ export declare class PiSession {
     private modelPreferences;
     private readonly childRegistry;
     private readonly lifecycleController;
+    readonly ownership?: SessionOwnership;
     readonly supportsCompaction: boolean;
     private readonly onWedged;
     private readonly pending;

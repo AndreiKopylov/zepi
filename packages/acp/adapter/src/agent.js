@@ -205,6 +205,7 @@ export class PiAcpAgent {
         return task;
     }
     gate(opening) {
+        opening.ownership?.check();
         opening.controller.signal.throwIfAborted();
         if (this.disposed || (opening.id !== undefined && this.tombstones.has(opening.id))) {
             throw opening.controller.signal.reason ?? adapterError("internal_error");
@@ -265,9 +266,13 @@ export class PiAcpAgent {
         let lifecycle = prepared?.lifecycle;
         let bindingState = prepared?.state;
         const childRegistry = new ChildProcessRegistrySlot(this.deps);
-        let releaseZepiOwner;
+        let ownership;
         try {
-            releaseZepiOwner = await this.deps.zepiClaimSession?.(id);
+            ownership = opening.ownership = await this.deps.zepiClaimSession?.(id);
+            ownership?.signal.addEventListener("abort", () => {
+                opening.controller.abort(ownership.signal.reason);
+                if (wrapper && this.live.get(id) === wrapper) void this.terminateWedged(id, wrapper, false, true);
+            }, { once: true });
             this.gate(opening);
             prepared ??= await this.connectMcp(opening, id, cwd, client, mcpServers);
             bridge = prepared.bridge;
@@ -338,6 +343,7 @@ export class PiAcpAgent {
             if (resourceLoader.getExtensions().errors.length > 0)
                 throw adapterError("extension_setup_error");
             await bridge.initializeRegistrations();
+            this.gate(opening);
             const created = await this.deps.createAgentSession({
                 cwd,
                 sessionManager: manager,
@@ -360,14 +366,15 @@ export class PiAcpAgent {
                 settingsManager,
                 childRegistry,
                 lifecycleController: lifecycle,
+                ownership,
                 supportsCompaction: this.supportsCompaction,
                 onWedged: (sessionId, session, cleanupRetryRequired) => this.terminateWedged(sessionId, session, cleanupRetryRequired),
             });
             bindingState.wrapper = wrapper;
             pi[Symbol.for("zepi.pi.host")]?.attach(wrapper);
-            if (releaseZepiOwner) {
+            if (ownership) {
                 const disposeOwnedSession = wrapper.dispose.bind(wrapper);
-                wrapper.dispose = async () => { await disposeOwnedSession(); await releaseZepiOwner(); };
+                wrapper.dispose = async () => { await disposeOwnedSession(); await ownership.release(); };
             }
             await pi.bindExtensions({});
             const availableModels = [...await this.deps.modelRuntime.getAvailable()].filter((model) => this.deps.modelRuntime.getProviderAuthStatus(model.provider)?.configured);
@@ -422,9 +429,9 @@ export class PiAcpAgent {
             else {
                 if (pi) {
                     const rollback = new FailedOpenCleanup(pi, bridge, childRegistry, lifecycle, this.deps);
-                    if (releaseZepiOwner) {
+                    if (ownership) {
                         const disposeFailedSession = rollback.dispose.bind(rollback);
-                        rollback.dispose = async () => { await disposeFailedSession(); await releaseZepiOwner(); };
+                        rollback.dispose = async () => { await disposeFailedSession(); await ownership.release(); };
                     }
                     try {
                         await rollback.dispose();
@@ -448,7 +455,7 @@ export class PiAcpAgent {
                 opening.cleanupError = cleanupError;
                 throw cleanupError;
             }
-            await releaseZepiOwner?.();
+            await ownership?.release().catch(releaseError => console.error("pi-acp ownership release error:", releaseError));
             throw error;
         }
         finally {
@@ -544,6 +551,7 @@ export class PiAcpAgent {
         validateCwd(cwd);
         const live = this.live.get(sessionId);
         const checkSource = () => {
+            live?.ownership?.check();
             signal.throwIfAborted();
             if (this.disposed || this.tombstones.has(sessionId)) throw adapterError("session_terminated");
             if (live?.busy || this.live.get(sessionId) !== live || this.opening.has(sessionId) || this.deleting.has(sessionId))
@@ -583,6 +591,7 @@ export class PiAcpAgent {
                         throw adapterError("unknown_session");
                 }
                 this.gate(opening);
+                liveSource?.ownership?.check();
                 if (this.tombstones.has(context.params.sessionId))
                     throw adapterError("session_terminated");
                 if (liveSource?.busy)
@@ -671,21 +680,22 @@ export class PiAcpAgent {
         if (this.deleting.has(id) || this.opening.has(id) || this.live.get(id)?.busy)
             throw adapterError("session_busy");
         this.deleting.add(id);
-        let release;
+        let ownership;
         try {
             // Stop the owned runtime before touching its journal, and use the
             // same cross-process ownership guard as load/resume.
             await this.closeSession(context);
             if (this.cleanupRecords.has(id)) throw adapterError("child_cleanup_error");
-            release = await this.deps.zepiClaimSession?.(id);
+            ownership = await this.deps.zepiClaimSession?.(id);
             const sessions = await this.deps.sessions.listAll(this.deps.sessionDir);
+            ownership?.check();
             const target = sessions.find(session => session.id === id);
             if (target) await rm(target.path);
             this.tombstones.add(id);
             return {};
         } finally {
-            await release?.();
-            this.deleting.delete(id);
+            try { await ownership?.release(); }
+            finally { this.deleting.delete(id); }
         }
     }
     async closeSession(context) {
@@ -725,6 +735,7 @@ export class PiAcpAgent {
         const session = this.live.get(id);
         if (!session)
             throw adapterError("unknown_session");
+        session.ownership?.check();
         return session;
     }
     setConfigOption(context) {
@@ -756,7 +767,7 @@ export class PiAcpAgent {
     cancel(context) {
         this.live.get(context.params.sessionId)?.cancel();
     }
-    async terminateWedged(id, session, cleanupRetryRequired) {
+    async terminateWedged(id, session, cleanupRetryRequired, allowReopen = false) {
         this.tombstones.add(id);
         if (this.live.get(id) === session)
             this.live.delete(id);
@@ -769,6 +780,7 @@ export class PiAcpAgent {
             else {
                 await session.dispose();
                 this.cleanupRecords.delete(id);
+                if (allowReopen) this.tombstones.delete(id);
             }
         }
         catch (error) {

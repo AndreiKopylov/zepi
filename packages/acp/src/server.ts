@@ -113,7 +113,7 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
     stream: {readable: transport.readable.pipeThrough(incoming), writable: transport.writable},
     copySession: copyThreadHistory,
     deps: {
-      ...{zepiClaimSession: sessionOwners(agentDir)},
+      zepiClaimSession: sessionOwners(agentDir),
       agentDir,
       sessionDir,
       connectMcpClient: mcp,
