@@ -1,0 +1,685 @@
+use std::{cell::Cell, ops::Range, rc::Rc};
+
+use acp_thread::{MessageContent, MessageContentVersion};
+use db::kvp::Dismissable;
+use gpui::{
+    Bounds, DismissEvent, Global, MouseMoveEvent, ScrollStrategy, UniformListScrollHandle,
+    uniform_list,
+};
+use ui::{ListItem, ListSubHeader, ScrollAxes, Scrollbars};
+
+use super::*;
+
+const MARK_SPACING: f32 = 10.;
+const MARK_HEIGHT: f32 = 2.;
+const MINIMAP_WIDTH: f32 = 14.;
+const MINIMAP_INSET_Y: f32 = 24.;
+const MINIMAP_RIGHT: f32 = 14.;
+pub(super) const MINIMAP_INSET: Pixels = px(MINIMAP_WIDTH + 7.);
+
+pub(super) struct ChatMinimapHidden(bool);
+
+impl Global for ChatMinimapHidden {}
+
+impl Dismissable for ChatMinimapHidden {
+    const KEY: &'static str = "zepi-chat-minimap-hidden";
+}
+
+impl ChatMinimapHidden {
+    pub(super) fn init(cx: &mut App) {
+        if cx.try_global::<Self>().is_none() {
+            cx.set_global(Self(Self::dismissed(cx)));
+        }
+    }
+
+    fn get(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|hidden| hidden.0)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ChatNavigation {
+    highlight: Option<(usize, MessageContentVersion)>,
+    _clear_highlight: Option<Task<()>>,
+    hovered: Option<usize>,
+    pinned: Option<(usize, MessageContentVersion)>,
+    rail_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    viewport_cache: Cell<f32>,
+}
+
+impl ChatNavigation {
+    pub(super) fn highlights(&self, index: usize, version: MessageContentVersion) -> bool {
+        self.highlight == Some((index, version))
+    }
+}
+
+fn first_prompt_line(blocks: &[acp_v2::ContentBlock]) -> Option<&str> {
+    blocks.iter().find_map(|block| {
+        let acp_v2::ContentBlock::Text(text) = block else {
+            return None;
+        };
+        text.text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+    })
+}
+
+fn is_service_command(line: &str) -> bool {
+    // Older pi transcripts show built-in commands as user messages without a role marker.
+    matches!(
+        line.split_whitespace().next(),
+        Some(
+            "/agents"
+                | "/bug"
+                | "/changelog"
+                | "/clone"
+                | "/compact"
+                | "/copy"
+                | "/export"
+                | "/fork"
+                | "/hotkeys"
+                | "/import"
+                | "/login"
+                | "/logout"
+                | "/model"
+                | "/name"
+                | "/new"
+                | "/quit"
+                | "/reload"
+                | "/resume"
+                | "/scoped-models"
+                | "/session"
+                | "/settings"
+                | "/share"
+                | "/thinking"
+                | "/tree"
+                | "/trust"
+        )
+    )
+}
+
+fn navigation_prompt(entry: &AgentThreadEntry) -> Option<&MessageContent> {
+    let content = &entry.user_message()?.content;
+    let blocks = content.source_blocks();
+    (!blocks.is_empty() && !first_prompt_line(blocks).is_some_and(is_service_command))
+        .then_some(content)
+}
+
+fn prompts(entries: &[AgentThreadEntry]) -> impl Iterator<Item = (usize, &MessageContent)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((index, navigation_prompt(entry)?)))
+}
+
+fn prompt_label(blocks: &[acp_v2::ContentBlock]) -> SharedString {
+    match first_prompt_line(blocks) {
+        Some(line) => line.chars().take(160).collect::<String>().into(),
+        None => "Message without text".into(),
+    }
+}
+
+fn blocks_text(blocks: &[acp_v2::ContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            acp_v2::ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .chars()
+        .take(300)
+        .collect()
+}
+
+fn answer_preview(entries: &[AgentThreadEntry], prompt_index: usize) -> Option<String> {
+    entries
+        .iter()
+        .skip(prompt_index + 1)
+        .take_while(|entry| entry.user_message().is_none())
+        .find_map(|entry| {
+            let AgentThreadEntry::AssistantMessage(message) = entry else {
+                return None;
+            };
+            message.chunks.iter().find_map(|chunk| match chunk {
+                AssistantMessageChunk::Message { block, .. } => {
+                    let text = blocks_text(block.source_blocks());
+                    (!text.is_empty()).then_some(text)
+                }
+                AssistantMessageChunk::Thought { .. } => None,
+            })
+        })
+}
+
+fn rail_height(count: usize, available: Pixels) -> Pixels {
+    let natural = px(count.saturating_sub(1) as f32 * MARK_SPACING + MARK_HEIGHT);
+    natural.min(available.max(px(0.)))
+}
+
+fn mark_count(count: usize, rail: Pixels) -> usize {
+    let capacity = (f32::from(rail) / MARK_SPACING).floor() as usize + 1;
+    count.min(capacity)
+}
+
+fn mark_index(row: usize, count: usize, marks: usize) -> usize {
+    if marks >= count || count <= 1 {
+        return row;
+    }
+    (row as f32 / (count - 1) as f32 * (marks - 1) as f32).round() as usize
+}
+
+fn mark_top(mark: usize, marks: usize, rail: Pixels) -> Pixels {
+    if marks <= 1 {
+        return px(0.);
+    }
+    let usable = f32::from((rail - px(MARK_HEIGHT)).max(px(0.)));
+    px(usable * mark as f32 / (marks - 1) as f32)
+}
+
+// Grouped marks still resolve one prompt, so a dense rail keeps every prompt reachable.
+fn row_from_pointer(pointer_y: Pixels, rail_top: Pixels, rail: Pixels, count: usize) -> usize {
+    if count <= 1 || rail <= px(0.) {
+        return 0;
+    }
+    let progress = (f32::from(pointer_y - rail_top) / f32::from(rail)).clamp(0., 1.);
+    ((progress * (count - 1) as f32).round() as usize).min(count - 1)
+}
+
+struct ChatPromptsPopup {
+    thread: WeakEntity<ThreadView>,
+    rows: Vec<(usize, MessageContentVersion, SharedString)>,
+    selected: usize,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+
+impl ChatPromptsPopup {
+    fn new(thread: &Entity<ThreadView>, cx: &mut Context<Self>) -> Self {
+        let rows: Vec<_> = prompts(thread.read(cx).thread.read(cx).entries())
+            .enumerate()
+            .map(|(row, (index, content))| {
+                let label = prompt_label(content.source_blocks());
+                (
+                    index,
+                    content.source_version(),
+                    format!("{} · {label}", row + 1).into(),
+                )
+            })
+            .collect();
+        let scroll = UniformListScrollHandle::new();
+        scroll.scroll_to_bottom();
+        Self {
+            thread: thread.downgrade(),
+            selected: rows.len().saturating_sub(1),
+            rows,
+            focus: cx.focus_handle(),
+            scroll,
+        }
+    }
+
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        if !self.rows.is_empty() {
+            self.selected = row.min(self.rows.len() - 1);
+            self.scroll
+                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn jump(&self, row: usize, cx: &mut Context<Self>) {
+        if let Some(&(index, version, _)) = self.rows.get(row)
+            && let Some(thread) = self.thread.upgrade()
+        {
+            thread.update(cx, |view, cx| view.jump_to_chat_prompt(index, version, cx));
+            cx.emit(DismissEvent);
+        }
+    }
+
+    fn render_row(&self, row: usize, cx: &Context<Self>) -> ListItem {
+        let label = self.rows[row].2.clone();
+        let selected = row == self.selected;
+        ListItem::new(row)
+            .inset(true)
+            .toggle_state(selected)
+            .aria_role(gpui::Role::MenuItem)
+            .aria_label(label.clone())
+            .when(selected, |item| item.aria_active_descendant())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.jump(row, cx);
+            }))
+            .child(Label::new(label).truncate())
+    }
+}
+
+impl Focusable for ChatPromptsPopup {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EventEmitter<DismissEvent> for ChatPromptsPopup {}
+
+impl Render for ChatPromptsPopup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let track_color = cx.theme().colors().panel_background;
+        v_flex()
+            .id("zepi-chat-prompts-popup")
+            .key_context("menu")
+            .role(gpui::Role::Menu)
+            .aria_label("Chat Prompts")
+            .track_focus(&self.focus)
+            .w(px(300.).min((viewport.width - px(24.)).max(px(0.))))
+            .overflow_hidden()
+            .elevation_2(cx)
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.jump(this.selected, cx)))
+            .on_action(cx.listener(|this, _: &menu::SelectFirst, _, cx| this.select(0, cx)))
+            .on_action(cx.listener(|this, _: &menu::SelectLast, _, cx| this.select(usize::MAX, cx)))
+            .on_action(
+                cx.listener(|this, _: &menu::SelectNext, _, cx| this.select(this.selected + 1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
+                this.select(this.selected.saturating_sub(1), cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .child(ListSubHeader::new("Chat Prompts").inset(true)),
+            )
+            .map(|this| {
+                if self.rows.is_empty() {
+                    this.child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .child(Label::new("No prompts yet").color(Color::Muted)),
+                    )
+                } else {
+                    this.child(
+                        v_flex()
+                            .max_h(px(420.).min(viewport.height * 0.6))
+                            .overflow_hidden()
+                            .child(
+                                uniform_list(
+                                    "zepi-chat-prompt-rows",
+                                    self.rows.len(),
+                                    cx.processor(|this, range: Range<usize>, _, cx| {
+                                        range.map(|row| this.render_row(row, cx)).collect()
+                                    }),
+                                )
+                                .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                                .w_full()
+                                .min_h_0()
+                                .flex_grow_1()
+                                .track_scroll(&self.scroll),
+                            )
+                            .custom_scrollbars(
+                                Scrollbars::always_visible(ScrollAxes::Vertical)
+                                    .with_track_along(ScrollAxes::Vertical, track_color)
+                                    .tracked_scroll_handle(&self.scroll),
+                                window,
+                                cx,
+                            ),
+                    )
+                }
+            })
+    }
+}
+
+impl ThreadView {
+    pub(crate) fn supports_chat_navigation(&self) -> bool {
+        self.agent_id.as_ref() == "zepi-pi" && self.parent_session_id.is_none()
+    }
+
+    pub(crate) fn chat_minimap_menu_label(cx: &App) -> &'static str {
+        if ChatMinimapHidden::get(cx) {
+            "Show Chat Minimap"
+        } else {
+            "Hide Chat Minimap"
+        }
+    }
+
+    pub(crate) fn toggle_chat_minimap(cx: &mut App) {
+        let hidden = !ChatMinimapHidden::get(cx);
+        cx.set_global(ChatMinimapHidden(hidden));
+        ChatMinimapHidden::set_dismissed(hidden, cx);
+    }
+
+    pub(crate) fn render_chat_navigation_button(
+        thread: &Entity<Self>,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        if !thread.read(cx).supports_chat_navigation() {
+            return None;
+        }
+        let id = ("zepi-chat-navigation", thread.entity_id());
+        let thread = thread.downgrade();
+        Some(
+            PopoverMenu::new(id)
+                .anchor(gpui::Anchor::TopRight)
+                .trigger_with_tooltip(
+                    IconButton::new("zepi-chat-navigation-toggle", IconName::ListTree)
+                        .icon_size(IconSize::Small)
+                        .tab_index(0isize)
+                        .aria_label("Chat Navigation"),
+                    Tooltip::text("Chat Navigation"),
+                )
+                .menu(move |_, cx| {
+                    let thread = thread.upgrade()?;
+                    Some(cx.new(|cx| ChatPromptsPopup::new(&thread, cx)))
+                }),
+        )
+    }
+
+    pub(super) fn render_chat_minimap(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.supports_chat_navigation() || ChatMinimapHidden::get(cx) {
+            return None;
+        }
+        let available =
+            (self.list_state.viewport_bounds().size.height - px(2. * MINIMAP_INSET_Y)).max(px(0.));
+        // The list measures its viewport during prepaint, so the first frame needs a redraw.
+        if self.chat_navigation.viewport_cache.get() != f32::from(available) {
+            self.chat_navigation
+                .viewport_cache
+                .set(f32::from(available));
+            cx.notify();
+        }
+        let entries = self.thread.read(cx).entries();
+        let prompts: Vec<_> = prompts(entries).collect();
+        let count = prompts.len();
+        if count < 2 {
+            return None;
+        }
+        // A jumped prompt stays current while it is on screen, even when the whole chat fits.
+        let pinned = self.chat_navigation.pinned.and_then(|(index, version)| {
+            let unchanged = entries
+                .get(index)
+                .and_then(navigation_prompt)
+                .is_some_and(|content| content.source_version() == version);
+            let on_screen = self.list_state.item_is_above_viewport(index) == Some(false)
+                && self.list_state.item_is_below_viewport(index) == Some(false);
+            (unchanged && on_screen)
+                .then(|| prompts.iter().position(|(entry, _)| *entry == index))
+                .flatten()
+        });
+        let last_on_screen =
+            self.list_state.item_is_below_viewport(prompts[count - 1].0) == Some(false);
+        let current = if let Some(row) = pinned {
+            row
+        } else if self.list_state.is_following_tail() || last_on_screen {
+            count - 1
+        } else {
+            prompts
+                .iter()
+                .position(|(index, _)| {
+                    self.list_state.item_is_above_viewport(*index) == Some(false)
+                })
+                .unwrap_or(count - 1)
+        };
+        let rail = rail_height(count, available);
+        let marks = mark_count(count, rail);
+        let hovered = self.chat_navigation.hovered.filter(|row| *row < count);
+        let hovered_mark = hovered.map(|row| mark_index(row, count, marks));
+        let current_mark = mark_index(current, count, marks);
+        let colors = cx.theme().colors();
+        let accent = colors.border_focused;
+        let muted = colors.text_muted.opacity(0.65);
+        // Some themes paint prompt bubbles with the elevated surface color, so step away from it.
+        let surface = colors.elevated_surface_background;
+        let preview_bg = gpui::hsla(
+            surface.h,
+            surface.s,
+            if surface.l < 0.5 {
+                (surface.l + 0.08).min(1.)
+            } else {
+                (surface.l - 0.08).max(0.)
+            },
+            surface.a,
+        );
+        let rail_bounds = self.chat_navigation.rail_bounds.clone();
+        Some(
+            v_flex()
+                .absolute()
+                .top(px(MINIMAP_INSET_Y))
+                .bottom(px(MINIMAP_INSET_Y))
+                .right(px(MINIMAP_RIGHT))
+                .w(px(MINIMAP_WIDTH))
+                .justify_center()
+                .child(
+                    v_flex()
+                        .id("zepi-chat-minimap-rail")
+                        .relative()
+                        .w_full()
+                        .h(rail)
+                        .block_mouse_except_scroll()
+                        .cursor_pointer()
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _, _| rail_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .size_full()
+                            .absolute()
+                            .top_0()
+                            .left_0(),
+                        )
+                        .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                            // Drags (panel resize, scrollbar, selection) must not open the preview.
+                            if event.pressed_button.is_some() {
+                                if view.chat_navigation.hovered.take().is_some() {
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            view.hover_chat_minimap(event.position.y, count, cx);
+                        }))
+                        .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                            if !hovered && view.chat_navigation.hovered.take().is_some() {
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            cx.stop_propagation();
+                            view.jump_to_hovered_chat_prompt(cx);
+                        }))
+                        .children((0..marks).map(|mark| {
+                            let active = mark == current_mark || hovered_mark == Some(mark);
+                            div()
+                                .absolute()
+                                .right(px(1.))
+                                .top(mark_top(mark, marks, rail))
+                                .h(px(MARK_HEIGHT))
+                                .w(px(if active { 12. } else { 8. }))
+                                .rounded_full()
+                                .bg(if active { accent } else { muted })
+                        }))
+                        .children(hovered.map(|row| {
+                            let (index, content) = prompts[row];
+                            // Fixed slot so sweeping the rail reads like flipping pages.
+                            v_flex()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_full()
+                                .mr_2()
+                                .w(px(320.))
+                                .justify_center()
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap_1()
+                                        .p_3()
+                                        .rounded_lg()
+                                        .elevation_3(cx)
+                                        .bg(preview_bg)
+                                        .border_color(colors.border)
+                                        .child(
+                                            Label::new(format!("Prompt {} of {}", row + 1, count))
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                        .child(
+                                            Label::new(blocks_text(content.source_blocks()))
+                                                .line_clamp(3),
+                                        )
+                                        .children(answer_preview(entries, index).map(|text| {
+                                            Label::new(text)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted)
+                                                .line_clamp(2)
+                                        })),
+                                )
+                        })),
+                ),
+        )
+    }
+
+    fn hover_chat_minimap(&mut self, pointer_y: Pixels, count: usize, cx: &mut Context<Self>) {
+        let Some(bounds) = self.chat_navigation.rail_bounds.get() else {
+            return;
+        };
+        let row = row_from_pointer(pointer_y, bounds.top(), bounds.size.height, count);
+        if self.chat_navigation.hovered != Some(row) {
+            self.chat_navigation.hovered = Some(row);
+            cx.notify();
+        }
+    }
+
+    fn jump_to_hovered_chat_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.chat_navigation.hovered else {
+            return;
+        };
+        let target = prompts(self.thread.read(cx).entries())
+            .nth(row)
+            .map(|(index, content)| (index, content.source_version()));
+        if let Some((index, version)) = target {
+            self.jump_to_chat_prompt(index, version, cx);
+        }
+    }
+
+    pub(in crate::conversation_view) fn jump_to_chat_prompt(
+        &mut self,
+        index: usize,
+        version: MessageContentVersion,
+        cx: &mut Context<Self>,
+    ) {
+        let is_current = self
+            .thread
+            .read(cx)
+            .entries()
+            .get(index)
+            .and_then(navigation_prompt)
+            .is_some_and(|content| content.source_version() == version);
+        if !is_current {
+            return;
+        }
+        self.chat_navigation.highlight = Some((index, version));
+        self.chat_navigation.pinned = Some((index, version));
+        self.scroll_to_entry(index, cx);
+        self.chat_navigation._clear_highlight = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(850))
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.chat_navigation.highlight = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    #[cfg(test)]
+    pub(in crate::conversation_view) fn chat_prompt_is_highlighted(
+        &self,
+        index: usize,
+        version: MessageContentVersion,
+    ) -> bool {
+        self.chat_navigation.highlights(index, version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_label_uses_first_nonblank_line() {
+        let blocks = [acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
+            "\n  Первый запрос  \nВторая строка",
+        ))];
+        assert_eq!(prompt_label(&blocks).as_ref(), "Первый запрос");
+        assert_eq!(prompt_label(&[]).as_ref(), "Message without text");
+    }
+
+    #[test]
+    fn navigation_excludes_known_service_commands_only() {
+        for command in ["/clone", "/fork id", "/compact summarize this"] {
+            assert!(is_service_command(command));
+        }
+        for prompt in [
+            "/skill:review look at this",
+            "/compactness",
+            "Explain /compact",
+        ] {
+            assert!(!is_service_command(prompt));
+        }
+    }
+
+    #[test]
+    fn minimap_fills_the_rail_and_groups_only_when_it_must() {
+        assert_eq!(rail_height(2, px(600.)), px(12.));
+        assert_eq!(rail_height(400, px(600.)), px(600.));
+        assert_eq!(mark_count(20, px(400.)), 20);
+        assert_eq!(mark_count(400, px(400.)), 41);
+        assert_eq!(mark_index(0, 400, 41), 0);
+        assert_eq!(mark_index(399, 400, 41), 40);
+        assert_eq!(mark_index(7, 20, 20), 7);
+    }
+
+    #[test]
+    fn grouped_marks_still_resolve_every_prompt() {
+        let (count, rail) = (400, px(400.));
+        let marks = mark_count(count, rail);
+        for row in 0..count {
+            let mark = mark_index(row, count, marks);
+            let y = mark_top(mark, marks, rail);
+            let resolved = row_from_pointer(px(100.) + y, px(100.), rail, count);
+            assert_eq!(mark_index(resolved, count, marks), mark, "row {row}");
+        }
+        assert_eq!(row_from_pointer(px(0.), px(100.), rail, count), 0);
+        assert_eq!(row_from_pointer(px(900.), px(100.), rail, count), count - 1);
+        assert_eq!(row_from_pointer(px(0.), px(0.), px(0.), count), 0);
+    }
+
+    #[gpui::test]
+    fn long_prompt_popup_opens_scrolled_to_bottom(cx: &mut gpui::TestAppContext) {
+        crate::conversation_view::tests::init_test(cx);
+        let (popup, cx) = cx.add_window_view(|_, cx| {
+            let version = MessageContent::default().source_version();
+            let scroll = UniformListScrollHandle::new();
+            scroll.scroll_to_bottom();
+            ChatPromptsPopup {
+                thread: WeakEntity::new_invalid(),
+                rows: (0..46)
+                    .map(|row| (row, version, format!("{} · Prompt", row + 1).into()))
+                    .collect(),
+                selected: 45,
+                focus: cx.focus_handle(),
+                scroll,
+            }
+        });
+        cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(800.), px(600.)),
+            |_, _| popup.clone().into_any_element(),
+        );
+        popup.read_with(cx, |popup, _| {
+            assert_eq!(popup.scroll.is_scrolled_to_end(), Some(true));
+        });
+    }
+}

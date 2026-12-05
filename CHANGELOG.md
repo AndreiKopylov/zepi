@@ -8,6 +8,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Jump to any pi chat prompt from the right-edge minimap, which fills the available height and previews the prompt and its answer on hover, or browse all prompts in **Chat Navigation**. Hide or show the minimap with `Alt+Shift+M` or from the chat options menu.
 - Use **Clone Thread** in the sidebar to copy a saved pi conversation, or **Fork from Here** on one of your messages to start a new chat with the preceding history and that message in the draft.
 
 ### Fixed

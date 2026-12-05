@@ -13413,6 +13413,34 @@ pub(crate) mod tests {
             let scroll_top = view.list_state.logical_scroll_top();
             assert_eq!(scroll_top.item_ix, 2);
         });
+
+        let view = active_thread(&conversation_view, cx);
+        let first = view.update_in(cx, |view, window, cx| {
+            view.message_editor.update(cx, |editor, cx| {
+                editor.set_text("Unsent draft", window, cx);
+            });
+            let first = view.thread.read(cx).entries()[0]
+                .user_message()
+                .unwrap()
+                .content
+                .source_version();
+            view.jump_to_chat_prompt(2, first, cx);
+            assert!(!view.chat_prompt_is_highlighted(2, first));
+            view.jump_to_chat_prompt(0, first, cx);
+            let top = view.list_state.logical_scroll_top();
+            assert_eq!(top.item_ix, 0);
+            assert_eq!(top.offset_in_item, px(0.));
+            assert!(view.chat_prompt_is_highlighted(0, first));
+            first
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(!view.chat_prompt_is_highlighted(0, first));
+            assert_eq!(view.thread.read(cx).entries().len(), 4);
+            assert_eq!(view.message_editor.read(cx).text(cx), "Unsent draft");
+        });
     }
 
     #[gpui::test]

@@ -49,7 +49,7 @@ use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
     ResetFastModeWarnings, ShowAllSidebarThreadMetadata,
-    ShowThreadMetadata, ToggleNewThreadMenu, ToggleOptionsMenu,
+    ShowThreadMetadata, ToggleChatMinimap, ToggleNewThreadMenu, ToggleOptionsMenu,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -513,6 +513,9 @@ pub fn init(cx: &mut App) {
                             panel.toggle_options_menu(&ToggleOptionsMenu, window, cx);
                         });
                     }
+                })
+                .register_action(|_workspace, _: &ToggleChatMinimap, _window, cx| {
+                    ThreadView::toggle_chat_minimap(cx);
                 })
                 .register_action(|workspace, _: &ToggleNewThreadMenu, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
@@ -5913,6 +5916,10 @@ impl AgentPanel {
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
         let workspace = self.workspace.clone();
+        let has_chat_navigation = self
+            .visible_conversation_view()
+            .and_then(|view| view.read(cx).active_thread())
+            .is_some_and(|thread| thread.read(cx).supports_chat_navigation());
 
         PopoverMenu::new("agent-options-menu")
             .trigger_with_tooltip(
@@ -5979,6 +5986,12 @@ impl AgentPanel {
                             .action("Settings", Box::new(OpenSettings))
                             .separator()
                             .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
+                        if has_chat_navigation {
+                            menu = menu.action(
+                                ThreadView::chat_minimap_menu_label(cx),
+                                Box::new(ToggleChatMinimap),
+                            );
+                        }
 
                         let auth_status = conversation_view
                             .as_ref()
@@ -6091,6 +6104,11 @@ impl AgentPanel {
             )
     }
 
+    fn render_chat_navigation(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let thread = self.visible_conversation_view()?.read(cx).active_thread()?;
+        ThreadView::render_chat_navigation_button(thread, cx)
+    }
+
     fn render_zepi_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .h(Tab::container_height(cx))
@@ -6122,6 +6140,7 @@ impl AgentPanel {
                     .tooltip(Tooltip::text("New Thread"))
                     .on_click(cx.listener(|this, _, window, cx| this.zepi_new_thread(window, cx))),
             )
+            .children(self.render_chat_navigation(cx))
             .child(self.render_panel_options_menu(window, cx))
     }
 
@@ -6491,6 +6510,7 @@ impl AgentPanel {
                         .gap_1()
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
+                        .when(zepi_agent_only, |this| this.children(self.render_chat_navigation(cx)))
                         .child(full_screen_button)
                         .child(self.render_panel_options_menu(window, cx)),
                 )

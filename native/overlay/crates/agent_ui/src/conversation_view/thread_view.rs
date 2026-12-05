@@ -797,6 +797,7 @@ impl PermissionSelection {
 }
 
 
+mod zepi_chat_navigation;
 #[cfg(all(windows, feature = "audio"))]
 mod zepi_voice;
 
@@ -900,6 +901,7 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    chat_navigation: zepi_chat_navigation::ChatNavigation,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1365,6 +1367,13 @@ impl ThreadView {
             }
         }
 
+        if agent_id.as_ref() == "zepi-pi" && parent_session_id.is_none() {
+            use zepi_chat_navigation::ChatMinimapHidden;
+
+            ChatMinimapHidden::init(cx);
+            subscriptions.push(cx.observe_global::<ChatMinimapHidden>(|_, cx| cx.notify()));
+        }
+
         #[cfg(all(windows, feature = "audio"))]
         if agent_id.as_ref() == "zepi-pi" {
             use audio::zepi_voice::Availability;
@@ -1507,6 +1516,7 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            chat_navigation: Default::default(),
         };
 
         this.zepi_restore_queue(window, cx);
@@ -8472,6 +8482,13 @@ impl ThreadView {
                                             .bg(cx.theme().colors().panel_background)
                                             .border_color(cx.theme().colors().panel_background)
                                     })
+                                    .when(
+                                        self.chat_navigation.highlights(
+                                            entry_ix,
+                                            message.content.source_version(),
+                                        ),
+                                        |this| this.border_color(focus_border),
+                                    )
                                     .text_xs()
                                     .child(editor.clone().into_any_element())
                             )
@@ -15279,11 +15296,17 @@ impl Render for ThreadView {
             })
             .map(|this| {
                 if has_messages {
+                    let minimap = self.render_chat_minimap(cx);
+                    let list = self.render_entries(cx).when(minimap.is_some(), |list| {
+                        list.pr(zepi_chat_navigation::MINIMAP_INSET)
+                    });
                     this.flex_1()
                         .min_h_0()
+                        .relative()
                         .when(workspace::zepi_mode(), |this| this.min_h(px(160.)))
-                        .child(self.render_entries(cx))
+                        .child(list)
                         .vertical_scrollbar_for(&list_state, window, cx)
+                        .children(minimap)
                         .into_any()
                 } else if std::env::var_os("ZEPI_ROOT").is_some() {
                     this.flex_1()
