@@ -69,6 +69,7 @@ export class PiSession {
         this.settingsManager = options.settingsManager;
         this.childRegistry = options.childRegistry;
         this.lifecycleController = options.lifecycleController;
+        this.supportsCompaction = options.supportsCompaction;
         this.onWedged = options.onWedged;
         const innerAfterToolCall = this.pi.agent.afterToolCall;
         this.pi.agent.afterToolCall = async (context, signal) => {
@@ -223,9 +224,12 @@ export class PiSession {
             .map(entry => [entry.data.toolCallId, entry.data.durationMs]));
         return entries.flatMap(entry => {
             const prompt = entry.type === 'message' && entry.message.role === 'user' ? snapshots.get(entry.id) : undefined;
-            return prompt ? prompt.map(content => ({sessionUpdate:'user_message_chunk',messageId:entry.id,content:structuredClone(content)})) : replayEntry(entry).map(update => {
+            return prompt ? prompt.map(content => ({sessionUpdate:'user_message_chunk',messageId:entry.id,content:structuredClone(content)})) : replayEntry(entry, this.supportsCompaction).map(update => {
                 if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
                     return { ...update, content: { ...update.content, text: linkifyText(update.content.text, this.cwd, this.getFileIndex) } };
+                if (update.sessionUpdate === 'compaction_update' && update.summary)
+                    return { ...update, summary: update.summary.map(block => block.type === 'text'
+                        ? { ...block, text: linkifyText(block.text, this.cwd, this.getFileIndex) } : block) };
                 if (update.sessionUpdate !== 'tool_call_update' || !durations.has(update.toolCallId)) return update;
                 return {...update, _meta:{...update._meta,...toolDurationMeta(durations.get(update.toolCallId))}};
             });

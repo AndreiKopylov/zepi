@@ -1,4 +1,5 @@
 import {appendZepiEntry} from './session-persistence.ts';
+import {commandOutputUpdate} from '../adapter/src/replay.js';
 import {PI_SHORTCUTS, type createPiShortcuts} from './pi-shortcuts.ts';
 import { methods, type AgentContext, type AvailableCommand, type SessionConfigOption, type SessionUpdate } from "@agentclientprotocol/sdk";
 import { ProjectTrustStore, resolveModelScopeWithDiagnostics, type AgentSession, type SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -47,6 +48,7 @@ const nativeCommands: AvailableCommand[] = [
 ];
 
 interface CommandContext {
+  readonly supportsCompaction: boolean;
   enqueue(update: SessionUpdate): void;
   drain(): Promise<void>;
   historyUpdates(entries: readonly SessionEntry[]): SessionUpdate[];
@@ -143,9 +145,14 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
       const record = (output: string, status: "completed" | "failed" | "cancelled") => {
         // Custom entries are excluded from the model projection. Local command
         // history survives reload without creating fake user/assistant turns.
-        if (extensionCommandId) appendZepiEntry(pi.sessionManager, "zepi.command.result.v1", {commandId:extensionCommandId, output, status});
-        else appendZepiEntry(pi.sessionManager,PI_COMMAND_RECORD, { command: text.trim(), output, status });
-        context.enqueue({ sessionUpdate: "agent_message_chunk", content: {type: "text", text: output} });
+        if (extensionCommandId) {
+          appendZepiEntry(pi.sessionManager, "zepi.command.result.v1", {commandId:extensionCommandId, output, status});
+          context.enqueue({ sessionUpdate: "agent_message_chunk", content: {type: "text", text: output} });
+        } else {
+          const data = {command: text.trim(), output, status};
+          const entryId = appendZepiEntry(pi.sessionManager, PI_COMMAND_RECORD, data);
+          context.enqueue(commandOutputUpdate(entryId, data, context.supportsCompaction));
+        }
       };
       try {
         signal?.throwIfAborted();

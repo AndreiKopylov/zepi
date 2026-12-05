@@ -136,10 +136,12 @@ export class PiAcpAgent {
     disposed = false;
     disposePromise;
     disposeSucceeded = false;
+    supportsCompaction = false;
     constructor(deps) {
         this.deps = deps;
     }
-    initialize(_context) {
+    initialize({ params }) {
+        this.supportsCompaction = params.clientCapabilities?.session?.compaction != null;
         return {
             protocolVersion: 1,
             agentInfo: {
@@ -358,6 +360,7 @@ export class PiAcpAgent {
                 settingsManager,
                 childRegistry,
                 lifecycleController: lifecycle,
+                supportsCompaction: this.supportsCompaction,
                 onWedged: (sessionId, session, cleanupRetryRequired) => this.terminateWedged(sessionId, session, cleanupRetryRequired),
             });
             bindingState.wrapper = wrapper;

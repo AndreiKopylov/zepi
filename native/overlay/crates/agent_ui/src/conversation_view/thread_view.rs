@@ -5781,7 +5781,12 @@ impl ThreadView {
         let id = format!("context-compaction-{entry_ix}");
         let header_label = match &compaction.status {
             acp_thread::ContextCompactionStatus::InProgress => "Compacting Context…",
-            acp_thread::ContextCompactionStatus::Completed => "Context Compacted",
+            acp_thread::ContextCompactionStatus::Completed => compaction
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("zepiCompactionTitle"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Context Compacted"),
             acp_thread::ContextCompactionStatus::Failed => "Compaction Failed",
             acp_thread::ContextCompactionStatus::Canceled => "Compaction Canceled",
             acp_thread::ContextCompactionStatus::Other(_) => "Context Compaction",
@@ -5796,7 +5801,7 @@ impl ThreadView {
             .w_full()
             .child(Divider::horizontal())
             .child(
-                Button::new(id, header_label)
+                Button::new(id, header_label.to_owned())
                     .label_size(LabelSize::Small)
                     .loading(is_compacting)
                     .disabled(!has_details)

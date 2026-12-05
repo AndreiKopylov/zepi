@@ -45,7 +45,7 @@ test('official Code Mode reads native image snapshots, persists nested provenanc
   const nested=updates.find(u=>u.sessionUpdate==='tool_call'&&u._meta?.parentToolCallId);assert.equal(nested._meta.toolName,'read');
   assert.deepEqual(permissions,[]);
   const entries=(await Promise.all((await readdir(join(dir,'sessions'))).filter(n=>n.endsWith('.jsonl')).map(n=>readFile(join(dir,'sessions',n),'utf8')))).flatMap(t=>t.trim().split('\n').map(line=>JSON.parse(line)));
-  const history=entries.flatMap(replayEntry);assert.ok(history.some(u=>u.sessionUpdate==='tool_call'&&u._meta?.parentToolCallId===nested._meta.parentToolCallId));
+  const history=entries.flatMap(entry=>replayEntry(entry));assert.ok(history.some(u=>u.sessionUpdate==='tool_call'&&u._meta?.parentToolCallId===nested._meta.parentToolCallId));
   const completed=updates.filter(u=>u.sessionUpdate==='tool_call_update'&&u.status==='completed'&&u._meta?.zepiToolDurationMs!==undefined);
   assert.ok(completed.length>=2);assert.ok(completed.every(u=>Number.isFinite(u._meta.zepiToolDurationMs)&&u._meta.zepiToolDurationMs>=0));
   for(const u of completed.filter(u=>!u.toolCallId.includes('/')))assert.equal(history.find(h=>h.sessionUpdate==='tool_call_update'&&h.toolCallId===u.toolCallId)?._meta?.zepiToolDurationMs,u._meta.zepiToolDurationMs);

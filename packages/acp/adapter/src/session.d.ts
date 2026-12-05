@@ -20,6 +20,7 @@ export interface PiSessionOptions {
     settingsManager: SettingsManager;
     childRegistry: ChildProcessRegistrySlot;
     lifecycleController: AbortController;
+    supportsCompaction: boolean;
     onWedged(sessionId: string, session: PiSession, cleanupRetryRequired: boolean): Promise<void>;
 }
 export declare class PiSession {
@@ -36,6 +37,7 @@ export declare class PiSession {
     private modelPreferences;
     private readonly childRegistry;
     private readonly lifecycleController;
+    readonly supportsCompaction: boolean;
     private readonly onWedged;
     private readonly pending;
     private pump;

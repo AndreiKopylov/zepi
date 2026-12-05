@@ -7,6 +7,7 @@ import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {once} from 'node:events';
 import { client, methods, type AgentContext, type CreateElicitationRequest, type CreateElicitationResponse, type SessionUpdate } from "@agentclientprotocol/sdk";
 import { startZepiAgent } from "../src/server.ts";
+import { replayEntry } from "../adapter/src/replay.js";
 import { fixtureModel, type FixtureStep } from "./fixture-model.ts";
 import { NATIVE_UI_ACTION } from "../src/native-ui.ts";
 import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -23,6 +24,7 @@ async function harness(steps: FixtureStep[] = [], options: {
   form?: (params: CreateElicitationRequest, signal: AbortSignal) => Promise<CreateElicitationResponse>;
   native?: (params: {sessionId: string; action: string; data: Record<string, unknown>}) => Promise<Record<string, unknown>>;
   terminal?: (method:string, params:any) => Promise<any>;
+  compactionCards?: boolean;
 } = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "zepi-commands-")));
   const settings = JSON.stringify({defaultProvider: "zepi-fixture", defaultModel: "scripted", defaultThinkingLevel: "off", compaction: {enabled: false, keepRecentTokens: 100, reserveTokens: 1000}});
@@ -47,6 +49,7 @@ async function harness(steps: FixtureStep[] = [], options: {
   await connection.agent.request(methods.agent.initialize, {protocolVersion: 1, clientCapabilities: {
     ...(options.form ? {elicitation: {form: {}}} : {}), ...(options.native ? {_meta: {zepiNativeUi: 1}} : {}),
     ...(options.terminal ? {terminal:true} : {}),
+    ...(options.compactionCards ? {session:{compaction:{}}} : {}),
   }});
   return {
     cwd, settings, updates, completedElicitations, requests: fixture.requests, connection,
@@ -478,7 +481,7 @@ test("compact runs pi's real summarization path and records a resumable compacti
     () => "Earlier context. ".repeat(400),
     () => "Recent answer.",
     context => {assert.match(JSON.stringify(context), /context summarization assistant/); return "Summary: keep the orchard marker.";},
-  ]);
+  ], {compactionCards:true});
   try {
     const a = await h.newTask();
     await h.prompt(a.sessionId, "Remember the orchard marker. ".repeat(100));
@@ -486,11 +489,28 @@ test("compact runs pi's real summarization path and records a resumable compacti
     h.updates.length = 0;
     assert.equal((await h.prompt(a.sessionId, "/compact retain the marker")).stopReason, "end_turn");
     assert.equal(h.requests(), 3);
-    assert.match(h.text(a.sessionId), /Context compacted:/);
-    assert.match(h.text(a.sessionId), /orchard marker/);
-    assert.ok((await h.entries()).some(entry => entry.type === "compaction"));
+    const cards = () => h.updates.filter(item => item.sessionId === a.sessionId)
+      .map(item => item.update).filter(update => update.sessionUpdate === "compaction_update");
+    const [card, duplicate] = cards();
+    assert.ok(card);
+    assert.equal(duplicate, undefined);
+    assert.equal(card.status, "completed");
+    assert.match(String(card._meta?.zepiCompactionTitle), /^Context compacted: .+ → .+ estimated tokens\.$/);
+    assert.match(JSON.stringify(card.summary), /orchard marker/);
+    assert.doesNotMatch(h.text(a.sessionId), /Context compacted:|Summary: keep the orchard marker/);
+    const entries = await h.entries();
+    assert.ok(entries.some(entry => entry.type === "compaction"));
+    const record = entries.find(entry => entry.id === card.compactionId);
+    assert.ok(record);
+    assert.equal(record.customType, "zepi.command.v1");
+    assert.deepEqual(replayEntry(record).at(-1), {
+      sessionUpdate: "agent_message_chunk", content: {type: "text", text: record.data.output},
+    });
     await h.connection.agent.request(methods.agent.session.close, {sessionId: a.sessionId});
+    h.updates.length = 0;
     await h.connection.agent.request(methods.agent.session.load, {sessionId: a.sessionId, cwd: h.cwd, mcpServers: []});
+    assert.deepEqual(cards(), [card]);
+    assert.doesNotMatch(h.text(a.sessionId), /Context compacted:|Summary: keep the orchard marker/);
     assert.equal(h.requests(), 3);
   } finally { await h.dispose(); }
 });
