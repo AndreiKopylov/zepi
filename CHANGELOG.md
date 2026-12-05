@@ -12,6 +12,7 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- Keep Word and PowerPoint previews in sync when a file changes during loading. Preserve the displaced workbook and report a conflict if an external save races with Zepi's Windows XLSX save.
 - Retry transient pi session ownership errors and stop the session if its lease can no longer be verified, rather than letting two agents continue the same task.
 - Preserve simultaneous Browser and MCP settings edits, and support Browser install paths containing apostrophes.
 - Show token counts in the pi `/compact` result header and keep the full summary collapsed by default.

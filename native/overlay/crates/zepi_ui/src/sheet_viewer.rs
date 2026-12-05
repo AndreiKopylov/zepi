@@ -39,6 +39,7 @@ use workspace::{
     register_serializable_item,
 };
 
+use crate::office_file::{WorkbookStamp, read_stamped, save_workbook_atomic};
 use crate::sheet_formula::{fill_missing_formulas, recalculate_cells, recalculate_changes, recalculate_row_visibility};
 use crate::slides_viewer::{office_knob, office_knob_f, office_thumb_color};
 
@@ -90,44 +91,6 @@ const ZOOM_MAX: f32 = 4.0;
 const SHEET_CLIPBOARD_METADATA: &str = "zepi.sheet.cells/2";
 const MAX_SHEET_CLIPBOARD_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
-type WorkbookStamp = (u64, u64);
-
-fn save_workbook_atomic(
-    abs: &Path,
-    bytes: &[u8],
-    expected: WorkbookStamp,
-) -> anyhow::Result<WorkbookStamp> {
-    let name = abs.file_name().unwrap_or_default().to_string_lossy();
-    let temp = abs.with_file_name(format!("~${name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    #[cfg(windows)]
-    set_hidden(&temp, true);
-    let written = file.write_all(bytes);
-    drop(file);
-    let result = (|| {
-        written?;
-        // The temporary file's stamp describes our bytes even if another writer replaces them immediately.
-        #[cfg(windows)]
-        set_hidden(&temp, false);
-        let stamp = crate::disk_stamp(&temp)
-            .ok_or_else(|| anyhow::anyhow!("Cannot identify the saved workbook."))?;
-        if crate::disk_stamp(abs) != Some(expected) {
-            anyhow::bail!("The workbook changed or disappeared on disk. Use Save a Copy to keep your edits.");
-        }
-        if let Err(error) = std::fs::rename(&temp, abs) {
-            if matches!(error.raw_os_error(), Some(5 | 32)) {
-                anyhow::bail!("The file is in use by another process. Close it and retry, or use Save a Copy: {error}");
-            }
-            return Err(error.into());
-        }
-        Ok(stamp)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
-}
-
 fn write_workbook_copy(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     if let Err(error) = file.write_all(bytes) {
@@ -163,33 +126,14 @@ struct LoadedWorkbook {
 }
 
 fn load_workbook(path: &Path) -> anyhow::Result<LoadedWorkbook> {
-    let stamp = crate::disk_stamp(path);
-    let bytes = std::fs::read(path)?;
-    let stamp = stamp.filter(|stamp| crate::disk_stamp(path) == Some(*stamp))
-        .ok_or_else(|| anyhow::anyhow!("The workbook changed while it was being read."))?;
+    let (bytes, disk) = read_stamped(path)?;
+    let stamp = WorkbookStamp::new(disk, &bytes);
     let (mut wb, report) = read_xlsx(&bytes)?;
     fill_missing_formulas(&mut wb);
     let mut calc = Calc::new();
     calc.rebuild(&wb);
     SheetView::autofit_display_rows(&mut wb, office_knob_f("sheet.fontScale", 1.25) as f32);
     Ok(LoadedWorkbook { wb, stamp, report, calc })
-}
-
-#[cfg(windows)]
-fn set_hidden(path: &std::path::Path, hidden: bool) {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{
-        SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-    };
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    // best-effort: visibility of the short-lived temp is cosmetic
-    unsafe {
-        let _ = SetFileAttributesW(
-            windows::core::PCWSTR::from_raw(wide.as_ptr()),
-            if hidden { FILE_ATTRIBUTE_HIDDEN } else { FILE_ATTRIBUTE_NORMAL },
-        );
-    }
 }
 
 pub fn init(cx: &mut App) {
@@ -918,7 +862,7 @@ impl SheetView {
             return;
         }
         let Some(stamp) = crate::disk_stamp(&item.abs_path) else { return };
-        if item.loaded_stamp == Some(stamp) {
+        if item.loaded_stamp.is_some_and(|loaded| loaded.disk == stamp) {
             return;
         }
         let abs = item.abs_path.clone();
@@ -946,7 +890,7 @@ impl SheetView {
                     return;
                 }
                 match imported {
-                    Ok(loaded) if crate::disk_stamp(&abs) == Some(loaded.stamp) => {
+                    Ok(loaded) if crate::disk_stamp(&abs) == Some(loaded.stamp.disk) => {
                         this.install_reload(loaded, cx);
                     }
                     Ok(_) => this.schedule_reload(cx),
@@ -2074,7 +2018,7 @@ impl Item for SheetView {
                 anyhow::ensure!(
                     !this.saving && !this.editing && this.resize.is_none()
                         && this.item.read(cx).revision.current == revision
-                        && crate::disk_stamp(&abs) == Some(loaded.stamp),
+                        && crate::disk_stamp(&abs) == Some(loaded.stamp.disk),
                     "The workbook changed while it was being reloaded."
                 );
                 this.install_reload(loaded, cx);
@@ -2651,9 +2595,9 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("book.xlsx");
         std::fs::write(&path, b"old").unwrap();
-        let original = crate::disk_stamp(&path).unwrap();
+        let original = WorkbookStamp::new(crate::disk_stamp(&path).unwrap(), b"old");
         let saved = save_workbook_atomic(&path, b"new", original).unwrap();
-        assert_eq!(crate::disk_stamp(&path), Some(saved));
+        assert_eq!(crate::disk_stamp(&path), Some(saved.disk));
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
 
         std::fs::write(&path, b"external edits").unwrap();
@@ -2671,7 +2615,8 @@ mod tests {
         assert!(!path.exists());
         let target = dir.join("locked");
         std::fs::create_dir(&target).unwrap();
-        assert!(save_workbook_atomic(&target, b"new", crate::disk_stamp(&target).unwrap()).is_err());
+        let invalid = WorkbookStamp::new(crate::disk_stamp(&target).unwrap(), b"");
+        assert!(save_workbook_atomic(&target, b"new", invalid).is_err());
         assert!(!std::fs::read_dir(&dir).unwrap().any(|entry| {
             entry.unwrap().file_name().to_string_lossy().starts_with("~$")
         }));
