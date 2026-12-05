@@ -2620,6 +2620,10 @@ impl ThreadView {
             return;
         }
 
+        if self.try_pi_thread_copy_command(window, cx) {
+            return;
+        }
+
         if is_generating {
             cx.emit(AcpThreadViewEvent::Interacted);
             self.queue_message(message_editor, window, cx);
@@ -2678,6 +2682,52 @@ impl ThreadView {
 
         cx.emit(AcpThreadViewEvent::Interacted);
         self.send_impl(message_editor, window, cx)
+    }
+
+    fn try_pi_thread_copy_command(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.agent_id.as_ref() != "zepi-pi" {
+            return false;
+        }
+        let editor = self.message_editor.read(cx);
+        let text = editor.text(cx);
+        let text = text.trim();
+        let (command, argument) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
+        if !matches!(command, "/clone" | "/fork") {
+            return false;
+        }
+        let argument = argument.trim();
+        let thread = self.thread.read(cx);
+        let error = if !matches!(editor.draft_content_blocks_snapshot(cx).as_slice(), [acp_v2::ContentBlock::Text(block)] if block.text.trim() == text) {
+            Some("Thread copy commands do not accept attachments")
+        } else if command == "/clone" && !argument.is_empty() {
+            Some("Usage: /clone (no arguments)")
+        } else if thread.status() != ThreadStatus::Idle {
+            Some("Wait for the current run to finish before copying the thread")
+        } else if thread.is_draft_thread() || thread.parent_session_id().is_some() {
+            Some("Only saved pi threads can be copied")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            AgentPanel::show_deferred_toast(&self.workspace, error, cx);
+            return true;
+        }
+        let Some((work_dirs, panel)) = thread.work_dirs().cloned().zip(
+            self.workspace.upgrade().and_then(|workspace| workspace.read(cx).panel::<AgentPanel>(cx)),
+        ) else {
+            AgentPanel::show_deferred_toast(&self.workspace, "Thread workspace is unavailable", cx);
+            return true;
+        };
+        let session_id = thread.session_id().clone();
+        let pick_message = command == "/fork" && argument.is_empty();
+        let message_id = (!argument.is_empty()).then(|| argument.to_owned());
+        self.message_editor.update(cx, |editor, cx| editor.clear(window, cx));
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.zepi_copy_thread(session_id, work_dirs, message_id, pick_message, window, cx);
+            });
+        });
+        true
     }
 
     /// Sends a bare `/command` turn and queues everything the user typed after

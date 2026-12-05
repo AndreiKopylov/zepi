@@ -537,6 +537,23 @@ export class PiAcpAgent {
     resumeSession(context) {
         return this.reattach(context, false);
     }
+    async copySession({params: {sessionId, cwd, messageId, sourceTitle, pickMessage}, signal}, copy) {
+        validateCwd(cwd);
+        const live = this.live.get(sessionId);
+        const checkSource = () => {
+            signal.throwIfAborted();
+            if (this.disposed || this.tombstones.has(sessionId)) throw adapterError("session_terminated");
+            if (live?.busy || this.live.get(sessionId) !== live || this.opening.has(sessionId) || this.deleting.has(sessionId))
+                throw adapterError("session_busy");
+        };
+        checkSource();
+        const {sessions, sessionDir} = this.deps;
+        const path = sessions.findById ? sessions.findById(cwd, sessionId, sessionDir)
+            : (await sessions.list(cwd, sessionDir)).find(entry => entry.id === sessionId)?.path;
+        checkSource();
+        if (!path || (pickMessage && !live)) throw adapterError("session_not_forkable");
+        return { copy: await copy(path, sessionDir, pickMessage ? null : messageId, signal, live?.pi, checkSource, sourceTitle) };
+    }
     forkSession(context) {
         if (this.tombstones.has(context.params.sessionId))
             throw adapterError("session_terminated");

@@ -3923,7 +3923,7 @@ impl AgentPanel {
         .detach_and_log_err(cx);
     }
 
-    fn show_deferred_toast(
+    pub(crate) fn show_deferred_toast(
         workspace: &WeakEntity<workspace::Workspace>,
         message: &'static str,
         cx: &mut App,
@@ -4153,7 +4153,53 @@ impl AgentPanel {
         self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
     }
 
-    pub(crate) fn zepi_open_session(&mut self, session_id: acp_v2::SessionId, title: Option<SharedString>, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn zepi_copy_thread(
+        &mut self,
+        session_id: acp_v2::SessionId,
+        work_dirs: PathList,
+        message_id: Option<String>,
+        pick_message: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cwd) = work_dirs.ordered_paths().next().cloned() else {
+            Self::show_deferred_toast(&self.workspace, "Thread has no working directory", cx);
+            return;
+        };
+        let agent = Agent::Custom { id: "zepi-pi".into() };
+        let server = agent.server(self.fs.clone(), self.thread_store.clone());
+        let connect = self.connection_store.update(cx, |store, cx| {
+            store.request_connection(agent, server, cx).read(cx).wait_for_connection()
+        });
+        let source_title = ThreadMetadataStore::global(cx)
+            .read(cx)
+            .entry_by_session(&session_id)
+            .and_then(|metadata| metadata.title());
+        let label = if pick_message || message_id.is_some() { "Fork from Here" } else { "Clone Thread" };
+        cx.spawn_in(window, async move |this, cx| {
+            let result: Result<_> = async {
+                let connection = connect.await?.connection;
+                cx.update(|_, cx| connection.zepi_copy_session(session_id, cwd, message_id, pick_message, source_title, cx))?.await
+            }.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Some(copy)) => this.zepi_open_session(copy.id, Some(copy.title), copy.draft, Some(work_dirs), window, cx),
+                Ok(None) => Self::show_deferred_toast(&this.workspace, "Thread copy cancelled", cx),
+                Err(error) => {
+                    if let Some(workspace) = this.workspace.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            struct SessionCopyToast;
+                            workspace.show_toast(workspace::Toast::new(
+                                workspace::notifications::NotificationId::unique::<SessionCopyToast>(),
+                                format!("{label}: {error}"),
+                            ).autohide(), cx);
+                        });
+                    }
+                }
+            }).ok();
+        }).detach();
+    }
+
+    pub(crate) fn zepi_open_session(&mut self, session_id: acp_v2::SessionId, title: Option<SharedString>, draft: Option<String>, work_dirs: Option<PathList>, window: &mut Window, cx: &mut Context<Self>) {
         if self.zepi_route_task(None, Some(&session_id), true, cx) { return; }
         let agent = Agent::Custom { id: "zepi-pi".into() };
         let existing = ThreadMetadataStore::try_global(cx).and_then(|store| store.read(cx).entry_by_session(&session_id).map(|entry| entry.thread_id));
@@ -4164,7 +4210,7 @@ impl AgentPanel {
             let initial_content = draft.map(|text| AgentInitialContent::ContentBlock {
                 blocks: vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(text))], auto_submit: false,
             });
-            let thread = self.create_agent_thread_with_server_for_external_session(agent, None, session_id, None, title, initial_content, AgentThreadSource::AgentPanel, window, cx);
+            let thread = self.create_agent_thread_with_server_for_external_session(agent, None, session_id, work_dirs, title, initial_content, AgentThreadSource::AgentPanel, window, cx);
             self.set_base_view(thread.into(), true, window, cx);
         }
         self.serialize(cx);
@@ -13599,7 +13645,7 @@ mod tests {
             cx.observe(&panel, move |_, _, _| notifications.set(notifications.get() + 1))
         });
         panel.update_in(cx, |panel, window, cx| {
-            panel.zepi_open_session(session_id, None, Some("Do not overwrite".into()), window, cx);
+            panel.zepi_open_session(session_id, None, Some("Do not overwrite".into()), None, window, cx);
         });
         cx.run_until_parked();
         assert!(notifications.get() > 0, "resuming an in-memory task must repaint the panel");

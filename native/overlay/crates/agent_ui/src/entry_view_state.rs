@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use acp_thread::{AcpThread, AgentThreadEntry, AssistantMessageChunk, ToolCall, UserMessage};
+use acp_thread::{AcpThread, AgentThreadEntry, AssistantMessageChunk, MessageIdentity, ThreadStatus, ToolCall, UserMessage};
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::AgentSettings;
@@ -20,7 +20,7 @@ use rope::Point;
 use settings::{Settings as _, ThinkingBlockDisplay};
 use terminal_view::TerminalView;
 use theme_settings::ThemeSettings;
-use ui::{Context, TextSize};
+use ui::{Context, ContextMenuEntry, TextSize};
 use workspace::Workspace;
 
 use crate::message_editor::{MessageEditor, MessageEditorEvent, SharedSessionCapabilities};
@@ -358,6 +358,9 @@ impl EntryViewState {
                     }
                 } else {
                     let source_blocks = source_blocks.to_vec();
+                    let state = cx.weak_entity();
+                    let fork_thread = (self.agent_id.as_ref() == "zepi-pi" && acp_thread.parent_session_id().is_none())
+                        .then(|| thread.downgrade());
                     let message_editor = cx.new(|cx| {
                         let mut editor = MessageEditor::new(
                             self.workspace.clone(),
@@ -377,6 +380,37 @@ impl EntryViewState {
                             editor.set_read_only(true, cx);
                         }
                         editor.set_source_message(source_blocks, window, cx);
+                        if let Some(thread) = fork_thread {
+                            let editor_id = cx.entity().entity_id();
+                            editor.set_context_menu_entry(move |cx| {
+                                let state = state.upgrade()?;
+                                let state = state.read(cx);
+                                let ix = state.entries.iter().position(|entry| {
+                                    entry.message_editor().is_some_and(|editor| editor.entity_id() == editor_id)
+                                })?;
+                                let thread = thread.upgrade()?;
+                                let thread = thread.read(cx);
+                                if thread.status() != ThreadStatus::Idle { return None; }
+                                let AgentThreadEntry::UserMessage(message) = thread.entries().get(ix)? else { return None; };
+                                let message_id = match &message.identity {
+                                    MessageIdentity::Legacy(Some(id)) => id.0.to_string(),
+                                    MessageIdentity::Keyed(id) => id.0.to_string(),
+                                    MessageIdentity::Legacy(None) => return None,
+                                };
+                                let session_id = thread.session_id().clone();
+                                let work_dirs = thread.work_dirs()?.clone();
+                                let workspace = state.workspace.clone();
+                                Some(ContextMenuEntry::new("Fork from Here").handler(move |window, cx| {
+                                    if let Some(workspace) = workspace.upgrade()
+                                        && let Some(panel) = workspace.read(cx).panel::<crate::AgentPanel>(cx)
+                                    {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.zepi_copy_thread(session_id.clone(), work_dirs.clone(), Some(message_id.clone()), false, window, cx);
+                                        });
+                                    }
+                                }))
+                            }, cx);
+                        }
                         editor
                     });
                     cx.subscribe(&message_editor, move |_, editor, event, cx| {

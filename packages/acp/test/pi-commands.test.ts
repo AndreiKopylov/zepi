@@ -712,7 +712,7 @@ test("cancelling OAuth dismisses the native request and releases the pi turn", {
   } finally {await h.dispose();}
 });
 
-test("clone and fork create independent pi journals and preserve source history", async () => {
+test("/clone and /fork copy without a turn or notifications in the original chat", async () => {
   const actions: {sessionId:string;action:string;data:Record<string,unknown>}[]=[];
   const h=await harness([()=> 'First response.',()=> 'Second response.'],{
     native:async request=>{actions.push(request);return {handled:true};},
@@ -721,8 +721,11 @@ test("clone and fork create independent pi journals and preserve source history"
     const task=await h.newTask();
     await h.prompt(task.sessionId,'First user marker');
     await h.prompt(task.sessionId,'Second user marker');
-    const sourcePath=(await h.connection.agent.request(methods.agent.session.list,{cwd:h.cwd})).sessions.find(s=>s.sessionId===task.sessionId);
-    assert.ok(sourcePath);
+    const dir = join(h.cwd, 'sessions');
+    const [sourceFile] = await readdir(dir);
+    assert.ok(sourceFile);
+    const journal = await readFile(join(dir, sourceFile), 'utf8');
+    const sourceUpdates = h.updates.filter(item => item.sessionId === task.sessionId);
     const sourceEntries=await h.entries();
     const user=sourceEntries.find(entry=>entry.type==='message' && entry.message?.role==='user' && JSON.stringify(entry.message.content).includes('Second user marker'));
     await h.prompt(task.sessionId,`/fork ${user.id}`);
@@ -740,10 +743,92 @@ test("clone and fork create independent pi journals and preserve source history"
     await h.connection.agent.request(methods.agent.session.load,{sessionId:clone.data.id as string,cwd:h.cwd,mcpServers:[]});
     assert.match(h.text(clone.data.id as string),/Second response/);
     assert.ok(h.updates.some(event => event.sessionId === clone.data.id && event.update.sessionUpdate === 'session_info_update' && event.update.title === clone.data.title));
-    const files=await readdir(join(h.cwd,'sessions'));
+    assert.ok(h.updates.some(event => event.sessionId === clone.data.id && event.update.sessionUpdate === 'session_info_update' &&
+      (event.update._meta?.zepiTurn as {status?: string} | undefined)?.status === 'completed'));
+    assert.deepEqual(h.updates.filter(item => item.sessionId === task.sessionId), sourceUpdates);
+    assert.equal(await readFile(join(dir, sourceFile), 'utf8'), journal);
+    const files=await readdir(dir);
     assert.ok(files.every(file=>!file.startsWith('.session-copy-')));
     assert.equal(h.requests(),2);
   } finally {await h.dispose();}
+});
+
+test('native thread copy forks at the selected message ID and clones saved threads without sending', async () => {
+  let choose = false;
+  const h = await harness([() => 'First answer.', () => 'Second answer.'], {
+    form: async request => {
+      assert.equal(request.message, 'Fork before a user message');
+      assert.ok('requestedSchema' in request);
+      const schema = request.requestedSchema as {properties: {value: {enum: string[]}}};
+      return choose ? {action:'accept', content:{value:schema.properties.value.enum[1]!}} : {action:'cancel'};
+    },
+  });
+  try {
+    const source = await h.newTask();
+    const send = (prompt: import('@agentclientprotocol/sdk').ContentBlock[]) => h.connection.agent.request(methods.agent.session.prompt, {
+      sessionId:source.sessionId, prompt, _meta:{zepiPromptEntry:true},
+    });
+    const text = {type:'text' as const, text:'Repeat this prompt'};
+    const first = (await send([text]))._meta?.zepiPromptEntry;
+    const second = (await send([text, {type:'resource',resource:{uri:'file:///notes.txt',text:'Attached text'}}]))._meta?.zepiPromptEntry;
+    assert.ok(typeof first === 'string' && typeof second === 'string');
+    assert.notEqual(first, second);
+    const dir = join(h.cwd, 'sessions');
+    const [file] = await readdir(dir);
+    assert.ok(file);
+    const journal = await readFile(join(dir, file), 'utf8');
+    const copy = async (messageId?: string, cwd = h.cwd, sourceTitle?: string) => {
+      const result = await h.connection.agent.request<{copy:{id:string;title:string;draft?:string}}>('_zepi/session/copy', {
+        cwd, sessionId:source.sessionId, messageId, sourceTitle,
+      });
+      assert.notEqual(result.copy.id, source.sessionId);
+      return result.copy;
+    };
+    const load = (sessionId: string) => h.connection.agent.request(methods.agent.session.load, {sessionId, cwd:h.cwd, mcpServers:[]});
+    const turnStatus = (sessionId: string) => (h.updates.findLast(item => item.sessionId === sessionId &&
+      item.update.sessionUpdate === 'session_info_update' && item.update._meta?.zepiTurn)?.update._meta?.zepiTurn as {status:string} | undefined)?.status;
+    await assert.rejects(copy('not-in-the-branch'));
+    const empty = await copy(first);
+    assert.equal(empty.title, 'Fork · Repeat this prompt');
+    assert.equal(empty.draft, 'Repeat this prompt');
+    await load(empty.id);
+    assert.equal(turnStatus(empty.id), 'idle');
+    assert.doesNotMatch(h.text(empty.id), /First answer/);
+    const fork = await copy(second, h.cwd, 'Visible thread title');
+    assert.equal(fork.title, 'Fork · Visible thread title');
+    assert.equal(fork.draft, 'Repeat this prompt');
+    await load(fork.id);
+    assert.equal(turnStatus(fork.id), 'completed');
+    assert.match(h.text(fork.id), /First answer/);
+    assert.doesNotMatch(h.text(fork.id), /Second answer/);
+    const pick = () => h.connection.agent.request<{copy?:typeof fork}>('_zepi/session/copy', {
+      cwd:h.cwd, sessionId:source.sessionId, pickMessage:true, sourceTitle:'Visible thread title',
+    });
+    const beforePick = await readdir(dir);
+    assert.equal((await pick()).copy, undefined);
+    assert.deepEqual(await readdir(dir), beforePick);
+    choose = true;
+    const {copy:picked} = await pick();
+    assert.ok(picked);
+    assert.equal(picked.draft, fork.draft);
+    await load(picked.id);
+    assert.equal(turnStatus(picked.id), 'completed');
+    assert.match(h.text(picked.id), /First answer/);
+    assert.doesNotMatch(h.text(picked.id), /Second answer/);
+    await h.connection.agent.request(methods.agent.session.close, {sessionId:source.sessionId});
+    const other = join(h.cwd, 'other');
+    await mkdir(other);
+    await assert.rejects(copy(undefined, other));
+    const clone = await copy(undefined, h.cwd, 'Visible thread title');
+    assert.equal(clone.title, 'Clone · Visible thread title');
+    assert.equal(clone.draft, undefined);
+    await load(clone.id);
+    assert.equal(turnStatus(clone.id), 'completed');
+    assert.match(h.text(clone.id), /Second answer/);
+    assert.equal(await readFile(join(dir, file), 'utf8'), journal);
+    assert.equal(h.requests(), 2);
+    assert.ok((await readdir(dir)).every(name => name.endsWith('.jsonl')));
+  } finally { await h.dispose(); }
 });
 
 test("native new/resume retains IDs and extension hooks can cancel a transition", async () => {

@@ -40,7 +40,7 @@ use settings::Settings;
 use std::{cmp::min, fmt::Write, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 use text::LineEnding;
 use theme_settings::ThemeSettings;
-use ui::{ContextMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*};
 use util::paths::PathStyle;
 use util::{ResultExt, debug_panic};
 use workspace::{CollaboratorId, Workspace};
@@ -569,20 +569,7 @@ impl MessageEditor {
             });
             editor.register_addon(MessageEditorAddon::new());
 
-            editor.set_custom_context_menu(|editor, _point, window, cx| {
-                let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
-
-                Some(ContextMenu::build(window, cx, |menu, _, _| {
-                    menu.action("Cut", Box::new(editor::actions::Cut))
-                        .action_disabled_when(
-                            !has_selection,
-                            "Copy",
-                            Box::new(editor::actions::Copy),
-                        )
-                        .action("Paste", Box::new(editor::actions::Paste))
-                        .action("Paste as Plain Text", Box::new(PasteRaw))
-                }))
-            });
+            Self::install_context_menu(&mut editor, |_| None);
 
             editor
         });
@@ -1980,6 +1967,28 @@ impl MessageEditor {
                 Ok(())
             })
             .detach_and_log_err(cx);
+    }
+
+    fn install_context_menu(editor: &mut Editor, extra: impl Fn(&App) -> Option<ContextMenuEntry> + 'static) {
+        editor.set_custom_context_menu(move |editor, _point, window, cx| {
+            let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
+            let extra = extra(cx);
+            Some(ContextMenu::build(window, cx, |menu, _, _| {
+                menu.action("Cut", Box::new(editor::actions::Cut))
+                    .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
+                    .action("Paste", Box::new(editor::actions::Paste))
+                    .action("Paste as Plain Text", Box::new(PasteRaw))
+                    .when_some(extra, |menu, entry| menu.separator().item(entry))
+            }))
+        });
+    }
+
+    pub(crate) fn set_context_menu_entry(
+        &mut self,
+        entry: impl Fn(&App) -> Option<ContextMenuEntry> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, _| Self::install_context_menu(editor, entry));
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {

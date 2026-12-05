@@ -16,6 +16,7 @@ import { editorTools } from "./editor-tools.ts";
 import { editorQueryTools } from "./editor-query.ts";
 import { accessPolicy } from "./access-policy.ts";
 import { installPiCommands } from "./pi-commands.ts";
+import { copyThreadHistory } from "./pi-session-commands.ts";
 import { createSubagents } from "./subagents.ts";
 import { installAgentToolPolicy } from "./agent-tools.ts";
 import { configuredMcp } from "../../runtime/src/pi/extensions.mjs";
@@ -110,6 +111,7 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
   }});
   const server = await runAcp({
     stream: {readable: transport.readable.pipeThrough(incoming), writable: transport.writable},
+    copySession: copyThreadHistory,
     deps: {
       ...{zepiClaimSession: sessionOwners(agentDir)},
       agentDir,

@@ -8,7 +8,7 @@ import { exportPiSession, piChangelog } from "./pi-command-files.ts";
 import { manageAgentRoles } from "./agent-roles.ts";
 import { nativeUiAction } from "./native-ui.ts";
 import { shareCommand, bugCommand } from "./pi-sharing.ts";
-import { sessionCommand, treeCommand } from "./pi-session-commands.ts";
+import { sessionCommand, sessionCopyCommand, treeCommand } from "./pi-session-commands.ts";
 import { loginPiProvider } from "./pi-auth.ts";
 import {basename, dirname} from 'node:path';
 
@@ -124,6 +124,13 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
   };
   const bridge = {
     get commands() { return catalogue(); },
+    runCopy(text: string, images: unknown[] | undefined, signal: AbortSignal) {
+      if (!nativeUi) return;
+      const match = /^\s*\/(clone|fork)(?:\s+([\s\S]*))?$/.exec(text);
+      if (!match?.[1]) return;
+      if (images?.length) return Promise.reject(new Error('Thread copy commands do not accept attachments.'));
+      return sessionCopyCommand(pi, client, match[1], match[2]?.trim() ?? '', signal);
+    },
     async run(text: string, images: unknown[] | undefined, context: CommandContext): Promise<boolean> {
       activeContext = context;
       extensionFailure = undefined;
@@ -182,7 +189,7 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
             }
             return true;
           }
-          case "new": case "resume": case "fork": case "clone": case "import":
+          case "new": case "resume": case "import":
             output = await sessionCommand(pi, client, ui, name, argument, signal);
             break;
           case "settings":

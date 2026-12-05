@@ -664,6 +664,7 @@ pub fn init(
     prompt_store::init(cx);
     agent_panel::init(cx);
     thread_metadata_store::init(cx);
+    draft_prompt_store::prune_empty_pi_drafts_on_load(cx);
     terminal_thread_metadata_store::init(cx);
     update_command_palette_filter(cx);
 }

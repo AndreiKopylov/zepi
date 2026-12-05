@@ -7862,6 +7862,9 @@ impl AcpThread {
                 .get_or_insert_default()
                 .insert("zepiDeliveryId".into(), delivery_id.into());
         }
+        if push_user_message && self.connection.agent_id().as_ref() == "zepi-pi" && self.parent_session_id.is_none() {
+            request.meta.get_or_insert_default().insert("zepiPromptEntry".into(), true.into());
+        }
         if let Err(error) = self.validate_prompt_content(&request.prompt) {
             return self.track_submission(id, None, cx, async move |_, _| Err(error));
         }
@@ -7876,9 +7879,10 @@ impl AcpThread {
             .as_ref()
             .map(|client_user_message_ids| client_user_message_ids.new_id());
 
+        let turn_id = self.turn_id + 1;
         self.run_turn(id, cx, async move |this, cx| {
-            if push_user_message {
-                this.update(cx, |this, cx| {
+            let entry_ix = if push_user_message {
+                Some(this.update(cx, |this, cx| {
                     this.push_entry(
                         AgentThreadEntry::UserMessage(UserMessage {
                             identity: MessageIdentity::Legacy(None),
@@ -7890,18 +7894,34 @@ impl AcpThread {
                         }),
                         cx,
                     );
-                })
-                .ok();
-            }
+                    this.entries.len() - 1
+                })?)
+            } else {
+                None
+            };
 
-            this.update(cx, |this, cx| {
+            let response = this.update(cx, |this, cx| {
                 if let (Some(prompt), Some(client_id)) = (client_user_message_ids, client_id) {
                     prompt.prompt(client_id, request, cx)
                 } else {
                     this.connection.prompt(request, cx)
                 }
             })?
-            .await
+            .await?;
+            if let Some(ix) = entry_ix
+                && let Some(message_id) = response.meta.as_ref().and_then(|meta| meta.get("zepiPromptEntry")).and_then(serde_json::Value::as_str)
+            {
+                this.update(cx, |this, cx| {
+                    if this.turn_id == turn_id
+                        && let Some(AgentThreadEntry::UserMessage(message)) = this.entries.get_mut(ix)
+                        && message.is_optimistic && matches!(message.identity, MessageIdentity::Legacy(None))
+                    {
+                        message.identity = MessageIdentity::Legacy(Some(acp_v1::MessageId::new(message_id)));
+                        cx.emit(AcpThreadEvent::EntryUpdated(ix));
+                    }
+                }).ok();
+            }
+            Ok(response)
         })
     }
 

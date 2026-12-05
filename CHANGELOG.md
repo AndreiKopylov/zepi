@@ -4,6 +4,17 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Use **Clone Thread** in the sidebar to copy a saved pi conversation, or **Fork from Here** on one of your messages to start a new chat with the preceding history and that message in the draft.
+
+### Fixed
+
+- Run pi `/clone` and `/fork` without starting a chat turn or marking the original thread unread.
+- Do not persist empty pi drafts in thread history. Remove old empty draft records while keeping drafts with text or attachments.
+
 ## [0.0.14] - 2026-12-04
 
 ### Added

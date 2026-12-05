@@ -560,7 +560,18 @@ export class PiSession {
     async prompt(params, requestSignal) {
         if (this.busy)
             throw adapterError("session_busy");
-        return this.startTurn(convertPromptContent(params.prompt), { requestSignal });
+        const converted = convertPromptContent(params.prompt);
+        const copy = this.pi[Symbol.for("zepi.pi.commands")]?.runCopy?.(converted.text, converted.images,
+            AbortSignal.any([requestSignal, this.lifecycleController.signal]));
+        if (copy) {
+            this.configReserved = true;
+            try {
+                return { stopReason: await copy };
+            } finally {
+                this.configReserved = false;
+            }
+        }
+        return this.startTurn(converted, { requestSignal });
     }
     /** Open the session's single turn slot and run one pi prompt through the full turn
      *  machinery (turn boundary, cancellation, settlement, usage). Admission is the caller's
