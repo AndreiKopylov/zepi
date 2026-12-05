@@ -827,10 +827,9 @@ All notable changes to Zepi are documented here. The format follows
   computed with the same line height the editor paints with.
 - Composer line spacing follows `zepi.threadLineHeight` (the thread markdown knob, default 1.5)
   and hot-reloads, including an already dragged composer height.
-- Reading a file outside the project no longer fails with `File is outside this workspace`:
-  reads follow the product full-access rule, so screenshots and documents handed by path open
-  directly instead of being copied into the project. Private workspace storage
-  (`.git`, `.local`, `.pi`, review temps) stays restricted.
+- Like pi, Zepi can read files outside the project, so screenshots and documents open directly by
+  path. Editor-backed file tools restrict private storage within the project (`.git`, `.local`,
+  `.pi`, and temporary review files); this is not a global read restriction.
 - File links also resolve code spans written relative to a subfolder or nested repo: a unique
   suffix match against the project file index becomes a clickable link; ambiguous matches stay
   plain code.

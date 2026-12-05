@@ -70,7 +70,7 @@ scripts\build-agent.cmd             :: agent.exe (bun); needed after packages/ac
 scripts\win-run.py                 :: run with seeded configs
 scripts\prune-deps.ps1             :: trims zepi-build artifacts older than 7 days (-DryRun, -Days);
                                    :: run it by hand when disk runs low
-scripts\build-installer.ps1        :: dist\zepi-<ver>-setup.exe (version from PRODUCT_VERSION)
+scripts\build-installer.ps1        :: builds release binaries and packages matching Setup and ZIP
 ```
 
 - TS tests: `npm run test:acp` (clean env: unset OPENCODE_API_KEY), types: `npm run check`.
