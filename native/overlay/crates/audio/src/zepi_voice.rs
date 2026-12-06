@@ -95,11 +95,7 @@ impl Config {
         if let Some(path) = self.install_dir.as_ref().filter(|path| path.is_absolute()) {
             return path.clone();
         }
-        settings_dir
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(settings_dir)
-            .join("voice")
+        settings_dir.to_path_buf()
     }
 
     pub fn available(&self, settings_dir: &Path) -> bool {
@@ -132,7 +128,7 @@ impl Availability {
 }
 
 pub fn directory() -> Option<PathBuf> {
-    std::env::var_os("ZEPI_PI_CONFIG_DIR").map(|path| PathBuf::from(path).join("voice"))
+    std::env::var_os("ZEPI_USER_DATA_DIR").map(|path| PathBuf::from(path).join("voice"))
 }
 
 pub fn config(root: &Path) -> Config {
@@ -768,22 +764,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_folder_defaults_to_voice_next_to_pi() {
-        let settings_dir = Path::new(r"C:\Zepi\pi\voice");
-        let legacy: Config = serde_json::from_str(r#"{"backend":"cuda","language":"en"}"#).unwrap();
-        assert_eq!(
-            legacy.install_dir(settings_dir),
-            Path::new(r"C:\Zepi\voice")
-        );
+    fn install_folder_defaults_to_the_voice_settings_dir() {
+        let settings_dir = Path::new(r"C:\Zepi\voice");
+        let config: Config = serde_json::from_str(r#"{"backend":"cuda","language":"en"}"#).unwrap();
+        assert_eq!(config.install_dir(settings_dir), settings_dir);
         assert!(
-            legacy.enabled && legacy.backend == Backend::Cuda && legacy.language == Language::En
+            config.enabled && config.backend == Backend::Cuda && config.language == Language::En
         );
 
         let chosen = Path::new(r"D:\Voice models");
         let config = Config {
             enabled: false,
             install_dir: Some(chosen.to_owned()),
-            ..legacy
+            ..config
         };
         let reloaded: Config =
             serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
@@ -794,7 +787,6 @@ mod tests {
     #[test]
     fn voice_input_requires_both_engines_and_must_be_enabled() {
         let temp = tempfile::tempdir().unwrap();
-        let settings_dir = temp.path().join("pi").join("voice");
         let root = &temp.path().join("voice");
         let mut config = Config::default();
         let cpu = root.join(Backend::Cpu.folder(VERSION));
@@ -808,14 +800,14 @@ mod tests {
             cuda.join("whisper-cli.exe"),
         ];
         for file in required.into_iter().chain(CUBLAS.map(|dll| cuda.join(dll))) {
-            assert!(!config.available(&settings_dir));
+            assert!(!config.available(root));
             File::create(file).unwrap();
         }
-        assert!(config.available(&settings_dir));
+        assert!(config.available(root));
         config.backend = Backend::Cuda;
-        assert!(config.available(&settings_dir));
+        assert!(config.available(root));
         config.enabled = false;
-        assert!(!config.available(&settings_dir));
+        assert!(!config.available(root));
         assert!(installed(root));
     }
 

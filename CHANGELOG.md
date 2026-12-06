@@ -11,17 +11,22 @@ All notable changes to Zepi are documented here. The format follows
 - Jump to any pi chat prompt from the right-edge minimap, which previews the prompt and its
   answer on hover, or browse prompts in **Chat Navigation**. Hide or show the minimap with
   `Alt+Shift+M` or from the chat options menu.
-- Use **Mark Selection** to save color highlights on selected text in completed pi replies. Marks
-  survive reopening the chat. Their minimap markers preview the selected text on hover and jump
-  to the exact fragment on click. **Chat Navigation** lists marks alongside prompts in chat
-  order. Remove a mark from its right-click menu, select a range to remove all overlapping marks,
-  or use **Remove All Selection Marks** to clear the current chat's marks after confirmation.
+- Use **Mark Selection** to save color highlights on selected text in completed pi replies and
+  saved user prompts. Marks survive reopening the chat. Their minimap markers preview the text on
+  hover and jump to the exact fragment on click. A marked prompt uses one colored minimap marker;
+  if it has several marks, click to choose a fragment. **Chat Navigation** still lists whole prompts
+  and marks in chat order. Remove a mark from its right-click menu, select a range to remove all
+  overlapping marks, or use **Remove All Selection Marks** to clear the current chat's marks after
+  confirmation.
 - Use **Clone Thread** in the sidebar to copy a saved pi conversation, or **Fork from Here** on one of your messages to start a new chat with the preceding history and that message in the draft.
 
 ### Changed
 
 - Build the Windows installer and portable ZIP from the same freshly staged release bundle.
 - Update the Windows quickstart with the prerequisites and steps to build both the editor and agent.
+- Store Voice input settings in `%LOCALAPPDATA%\Zepi\voice`, alongside its default Whisper downloads.
+  To keep previous Voice input settings, move `pi\voice\settings.json` into `voice` before updating.
+  Explicitly configured Whisper folders are unchanged.
 
 ### Removed
 

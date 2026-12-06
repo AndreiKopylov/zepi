@@ -5985,12 +5985,12 @@ impl AgentPanel {
 
                         menu = menu
                             .action("Settings", Box::new(OpenSettings))
-                            .separator()
                             .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
                         if let Some(thread) = &chat_navigation_thread {
                             let has_marks = thread.read(cx).has_chat_bookmarks(cx);
                             let thread = thread.downgrade();
                             menu = menu
+                                .separator()
                                 .action(
                                     ThreadView::chat_minimap_menu_label(cx),
                                     Box::new(ToggleChatMinimap),

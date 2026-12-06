@@ -1143,6 +1143,10 @@ impl ThreadView {
 
         if thread.read(cx).connection().agent_id().as_ref() == "zepi-pi" {
             session_capabilities.write().zepi_thread = Some(thread.downgrade());
+            if parent_session_id.is_none() {
+                let view = cx.weak_entity();
+                entry_view_state.update(cx, |state, _| state.bookmark_view = Some(view));
+            }
         }
 
         subscriptions.push(cx.observe(&thread, |this, _, cx| {
@@ -1841,7 +1845,11 @@ impl ThreadView {
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::SlashAutocompleteOpened) => {
             }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::LocalCommandInvoked(_)) => {}
-            ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Edited) => {}
+            ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Edited) => {
+                if self.supports_chat_navigation() {
+                    cx.notify();
+                }
+            }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::InputAttempted { .. }) => {}
             ViewEvent::OpenDiffLocation {
                 path,
@@ -8317,9 +8325,10 @@ impl ThreadView {
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
+                let prompt_marks = this.render_prompt_bookmarks(index, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
-                    let rendered = this.render_entry(index, entries.len(), entry, window, cx);
+                    let rendered = this.render_entry(index, entries.len(), entry, prompt_marks, window, cx);
                     centered_container(rendered.into_any_element()).into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
@@ -8383,6 +8392,7 @@ impl ThreadView {
         entry_ix: usize,
         total_entries: usize,
         entry: &AgentThreadEntry,
+        prompt_marks: Option<AnyElement>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -8498,6 +8508,7 @@ impl ThreadView {
                                     )
                                     .text_xs()
                                     .child(editor.clone().into_any_element())
+                                    .children(prompt_marks)
                             )
                             .when(editor_focus, |this| {
                                 let base_container = h_flex()

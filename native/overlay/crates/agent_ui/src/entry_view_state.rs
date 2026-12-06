@@ -23,7 +23,10 @@ use theme_settings::ThemeSettings;
 use ui::{Context, ContextMenuEntry, TextSize};
 use workspace::Workspace;
 
-use crate::message_editor::{MessageEditor, MessageEditorEvent, SharedSessionCapabilities};
+use crate::{
+    conversation_view::ThreadView,
+    message_editor::{MessageEditor, MessageEditorEvent, SharedSessionCapabilities},
+};
 
 /// Top padding, in rems, inside agent terminals. The tool card adds it to the
 /// scrollable terminal's height so the number of visible rows doesn't change.
@@ -74,6 +77,7 @@ pub struct EntryViewState {
     project: WeakEntity<Project>,
     thread_store: Option<Entity<ThreadStore>>,
     entries: Vec<Entry>,
+    pub(crate) bookmark_view: Option<WeakEntity<ThreadView>>,
     session_capabilities: SharedSessionCapabilities,
     agent_id: AgentId,
     expanded_thinking_blocks: HashSet<(usize, usize)>,
@@ -99,6 +103,7 @@ impl EntryViewState {
             project,
             thread_store,
             entries: Vec::new(),
+            bookmark_view: None,
             session_capabilities,
             agent_id,
             expanded_thinking_blocks: HashSet::default(),
@@ -382,33 +387,43 @@ impl EntryViewState {
                         editor.set_source_message(source_blocks, window, cx);
                         if let Some(thread) = fork_thread {
                             let editor_id = cx.entity().entity_id();
-                            editor.set_context_menu_entry(move |cx| {
-                                let state = state.upgrade()?;
+                            editor.extend_context_menu(move |menu, editor, point, snapshot, cx| {
+                                let Some(state) = state.upgrade() else { return (menu, None) };
                                 let state = state.read(cx);
-                                let ix = state.entries.iter().position(|entry| {
+                                let Some(ix) = state.entries.iter().position(|entry| {
                                     entry.message_editor().is_some_and(|editor| editor.entity_id() == editor_id)
-                                })?;
-                                let thread = thread.upgrade()?;
-                                let thread = thread.read(cx);
-                                if thread.status() != ThreadStatus::Idle { return None; }
-                                let AgentThreadEntry::UserMessage(message) = thread.entries().get(ix)? else { return None; };
-                                let message_id = match &message.identity {
-                                    MessageIdentity::Legacy(Some(id)) => id.0.to_string(),
-                                    MessageIdentity::Keyed(id) => id.0.to_string(),
-                                    MessageIdentity::Legacy(None) => return None,
+                                }) else { return (menu, None) };
+                                let menu = if let Some(view) = state.bookmark_view.as_ref().and_then(WeakEntity::upgrade) {
+                                    view.read(cx).prompt_bookmark_menu(
+                                        menu, ix, editor, point, snapshot, view.downgrade(), cx,
+                                    )
+                                } else {
+                                    menu
                                 };
-                                let session_id = thread.session_id().clone();
-                                let work_dirs = thread.work_dirs()?.clone();
-                                let workspace = state.workspace.clone();
-                                Some(ContextMenuEntry::new("Fork from Here").handler(move |window, cx| {
-                                    if let Some(workspace) = workspace.upgrade()
-                                        && let Some(panel) = workspace.read(cx).panel::<crate::AgentPanel>(cx)
-                                    {
-                                        panel.update(cx, |panel, cx| {
-                                            panel.zepi_copy_thread(session_id.clone(), work_dirs.clone(), Some(message_id.clone()), false, window, cx);
-                                        });
-                                    }
-                                }))
+                                let fork = (|| {
+                                    let thread = thread.upgrade()?;
+                                    let thread = thread.read(cx);
+                                    if thread.status() != ThreadStatus::Idle { return None; }
+                                    let AgentThreadEntry::UserMessage(message) = thread.entries().get(ix)? else { return None; };
+                                    let message_id = match &message.identity {
+                                        MessageIdentity::Legacy(Some(id)) => id.0.to_string(),
+                                        MessageIdentity::Keyed(id) => id.0.to_string(),
+                                        MessageIdentity::Legacy(None) => return None,
+                                    };
+                                    let session_id = thread.session_id().clone();
+                                    let work_dirs = thread.work_dirs()?.clone();
+                                    let workspace = state.workspace.clone();
+                                    Some(ContextMenuEntry::new("Fork from Here").handler(move |window, cx| {
+                                        if let Some(workspace) = workspace.upgrade()
+                                            && let Some(panel) = workspace.read(cx).panel::<crate::AgentPanel>(cx)
+                                        {
+                                            panel.update(cx, |panel, cx| {
+                                                panel.zepi_copy_thread(session_id.clone(), work_dirs.clone(), Some(message_id.clone()), false, window, cx);
+                                            });
+                                        }
+                                    }))
+                                })();
+                                (menu, fork)
                             }, cx);
                         }
                         editor

@@ -131,7 +131,7 @@ fn is_service_command(line: &str) -> bool {
     )
 }
 
-fn navigation_prompt(entry: &AgentThreadEntry) -> Option<&MessageContent> {
+pub(super) fn navigation_prompt(entry: &AgentThreadEntry) -> Option<&MessageContent> {
     let content = &entry.user_message()?.content;
     let blocks = content.source_blocks();
     (!blocks.is_empty() && !first_prompt_line(blocks).is_some_and(is_service_command))
@@ -311,12 +311,12 @@ enum MinimapRow {
 }
 
 fn minimap_rows(
-    prompts: impl Iterator<Item = usize>,
+    prompts: impl Iterator<Item = Option<usize>>,
     bookmarks: impl Iterator<Item = usize>,
 ) -> Vec<MinimapRow> {
     let mut rows: Vec<_> = prompts
         .enumerate()
-        .map(|(row, entry)| (entry, MinimapRow::Prompt(row)))
+        .filter_map(|(row, entry)| Some((entry?, MinimapRow::Prompt(row))))
         .chain(
             bookmarks
                 .enumerate()
@@ -331,22 +331,30 @@ fn minimap_units(
     rows: &[MinimapRow],
     bookmark_entries: &[usize],
     capacity: usize,
+    is_prompt: impl Fn(usize) -> bool,
 ) -> Vec<Range<usize>> {
-    let dense = rows.len() > capacity;
-    let mut units: Vec<Range<usize>> = Vec::new();
-    for (index, &row) in rows.iter().enumerate() {
-        if dense
-            && let Some(previous) = units.last_mut()
-            && let (MinimapRow::Bookmark(bookmark), MinimapRow::Bookmark(last)) =
-                (row, rows[previous.end - 1])
-            && bookmark_entries[bookmark] == bookmark_entries[last]
-        {
-            previous.end += 1;
-        } else {
-            units.push(index..index + 1);
+    let group = |dense| {
+        let mut units: Vec<Range<usize>> = Vec::new();
+        for (index, &row) in rows.iter().enumerate() {
+            if let Some(previous) = units.last_mut()
+                && let (MinimapRow::Bookmark(bookmark), MinimapRow::Bookmark(last)) =
+                    (row, rows[previous.end - 1])
+                && bookmark_entries[bookmark] == bookmark_entries[last]
+                && (dense || is_prompt(bookmark_entries[bookmark]))
+            {
+                previous.end += 1;
+            } else {
+                units.push(index..index + 1);
+            }
         }
+        units
+    };
+    let units = group(false);
+    if units.len() > capacity {
+        group(true)
+    } else {
+        units
     }
-    units
 }
 
 fn minimap_preview(
@@ -413,7 +421,7 @@ impl ChatNavigationPopup {
         let view = thread.read(cx);
         let prompts: Vec<_> = prompts(view.thread.read(cx).entries()).collect();
         let order = minimap_rows(
-            prompts.iter().map(|(entry, _)| *entry),
+            prompts.iter().map(|(entry, _)| Some(*entry)),
             view.chat_bookmarks.entries(),
         );
         let current = view
@@ -444,7 +452,7 @@ impl ChatNavigationPopup {
                     }
                 }
                 MinimapRow::Bookmark(row) => {
-                    NavigationItem::Bookmark(view.chat_bookmarks.link(row, 180, cx))
+                    NavigationItem::Bookmark(view.chat_bookmarks.link(row, 180))
                 }
             })
             .collect();
@@ -686,10 +694,15 @@ impl ThreadView {
         let count = prompts.len();
         let bookmark_entries: Vec<_> = self.chat_bookmarks.entries().collect();
         let rows = minimap_rows(
-            prompts.iter().map(|(entry, _)| *entry),
+            prompts.iter().map(|(entry, _)| {
+                bookmark_entries
+                    .binary_search(entry)
+                    .is_err()
+                    .then_some(*entry)
+            }),
             bookmark_entries.iter().copied(),
         );
-        if rows.len() < 2 && rows.len() == count {
+        if rows.len() < 2 && bookmark_entries.is_empty() {
             return None;
         }
         // A jumped prompt stays current while it is on screen, even when the whole chat fits.
@@ -708,12 +721,13 @@ impl ThreadView {
             .chat_navigation
             .current_row(&self.list_state, &prompts, pinned);
         let viewport = self.list_state.viewport_bounds();
-        let prompt_top = current.and_then(|row| {
-            let bounds = self.list_state.bounds_for_item(prompts[row].0)?;
+        let visible_prompt = current.and_then(|row| {
+            let entry = prompts[row].0;
+            let bounds = self.list_state.bounds_for_item(entry)?;
             (bounds.bottom() > viewport.top()
                 && bounds.top() < viewport.bottom()
                 && bounds.size.height > px(0.))
-            .then_some(bounds.top())
+            .then_some((entry, bounds.top()))
         });
         let active_bookmark = if pinned.is_some() {
             None
@@ -722,52 +736,72 @@ impl ThreadView {
                 .pinned_row(&self.list_state)
                 .or_else(|| {
                     let reference = viewport_reference_y(&self.list_state);
-                    let visible = self.chat_bookmarks.visible_rows(&self.list_state).reduce(
-                        |current, next| {
-                            if nearer_to_reference(next.1, current.1, reference) {
+                    self.chat_bookmarks
+                        .tracking_rows(&self.list_state, visible_prompt.map(|(entry, _)| entry))
+                        .filter(|&(_, entry, top)| {
+                            visible_prompt.is_none_or(|(prompt, prompt_top)| {
+                                entry == prompt || nearer_to_reference(top, prompt_top, reference)
+                            })
+                        })
+                        .reduce(|current, next| {
+                            if nearer_to_reference(next.2, current.2, reference) {
                                 next
                             } else {
                                 current
                             }
-                        },
-                    );
-                    match (visible, prompt_top) {
-                        (Some((row, top)), other)
-                            if other
-                                .is_none_or(|other| nearer_to_reference(top, other, reference)) =>
-                        {
-                            Some(row)
-                        }
-                        (None, None) if !self.list_state.is_following_tail() => {
-                            self.chat_bookmarks.current_row()
-                        }
-                        _ => None,
-                    }
+                        })
+                        .map(|(row, _, _)| row)
+                        .or_else(|| {
+                            if visible_prompt.is_none() && !self.list_state.is_following_tail() {
+                                self.chat_bookmarks.current_row()
+                            } else {
+                                None
+                            }
+                        })
                 })
         };
         self.chat_bookmarks.set_current_row(active_bookmark);
         let capacity = mark_count(rows.len(), rail_height(rows.len(), available));
-        let units = minimap_units(&rows, &bookmark_entries, capacity);
+        let units = minimap_units(&rows, &bookmark_entries, capacity, |entry| {
+            prompts
+                .binary_search_by_key(&entry, |(entry, _)| *entry)
+                .is_ok()
+        });
         let rail = rail_height(units.len(), available);
         let marks = mark_count(units.len(), rail);
         let mut slots = vec![(Vec::new(), Vec::new()); marks];
-        let mut prompt_marks = vec![0; count];
+        let mut prompt_marks = vec![None; count];
+        let current_entry = current
+            .filter(|_| active_bookmark.is_none())
+            .map(|row| prompts[row].0);
+        let mut current_mark = None;
         for (unit, targets) in units.iter().enumerate() {
             let mark = mark_index(unit, units.len(), marks);
             for &target in &rows[targets.clone()] {
-                match target {
+                let entry = match target {
                     MinimapRow::Prompt(prompt) => {
                         slots[mark].0.push(prompt);
-                        prompt_marks[prompt] = mark;
+                        prompt_marks[prompt] = Some(mark);
+                        prompts[prompt].0
                     }
-                    MinimapRow::Bookmark(bookmark) => slots[mark].1.push(bookmark),
+                    MinimapRow::Bookmark(bookmark) => {
+                        slots[mark].1.push(bookmark);
+                        bookmark_entries[bookmark]
+                    }
+                };
+                if current_entry == Some(entry) {
+                    current_mark = Some(mark);
                 }
             }
         }
         let pointer_rows: Vec<_> = units
             .iter()
             .map(|targets| match &rows[targets.clone()] {
-                [MinimapRow::Prompt(row)] if slots[prompt_marks[*row]].1.is_empty() => Some(*row),
+                [MinimapRow::Prompt(row)]
+                    if prompt_marks[*row].is_some_and(|mark| slots[mark].1.is_empty()) =>
+                {
+                    Some(*row)
+                }
                 _ => None,
             })
             .collect();
@@ -776,16 +810,14 @@ impl ThreadView {
             Some(MinimapHover::Prompt(row))
                 if prompt_marks
                     .get(row)
-                    .is_some_and(|&mark| slots[mark].1.is_empty()) =>
+                    .and_then(|&mark| mark)
+                    .is_some_and(|mark| slots[mark].1.is_empty()) =>
             {
                 Some(row)
             }
             _ => None,
         };
-        let hovered_mark = hovered.map(|row| prompt_marks[row]);
-        let current_mark = current
-            .filter(|_| active_bookmark.is_none())
-            .map(|row| prompt_marks[row]);
+        let hovered_mark = hovered.and_then(|row| prompt_marks[row]);
         let hit_height = if marks > 1 {
             ((rail - px(MARK_HEIGHT)) / (marks - 1) as f32).min(px(MARK_SPACING))
         } else {
@@ -809,7 +841,7 @@ impl ThreadView {
                     .iter()
                     .take(3)
                     .map(|&row| {
-                        let mark = self.chat_bookmarks.link(row, 180, cx);
+                        let mark = self.chat_bookmarks.link(row, 180);
                         h_flex()
                             .gap_2()
                             .child(
@@ -959,7 +991,7 @@ impl ThreadView {
                                         button,
                                         &bookmark_rows,
                                         items,
-                                        mixed.then_some((prompt_color, active)),
+                                        (mixed.then_some(prompt_color), active),
                                         active_bookmark,
                                         cx,
                                     ))
@@ -1062,9 +1094,9 @@ mod tests {
     #[test]
     fn navigation_label_uses_first_nonblank_line() {
         let blocks = [acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
-            "\n  Первый запрос  \nВторая строка",
+            "\n  First prompt  \nSecond line",
         ))];
-        assert_eq!(prompt_label(&blocks).as_ref(), "Первый запрос");
+        assert_eq!(prompt_label(&blocks).as_ref(), "First prompt");
         assert_eq!(prompt_label(&[]).as_ref(), "Message without text");
     }
 
@@ -1086,7 +1118,7 @@ mod tests {
     fn test_zepi_chat_minimap_interleaves_bookmarks_and_prompts() {
         use MinimapRow::{Bookmark, Prompt};
         assert_eq!(
-            minimap_rows([1, 4, 9].into_iter(), [2, 2, 6, 10].into_iter()),
+            minimap_rows([1, 4, 9].into_iter().map(Some), [2, 2, 6, 10].into_iter()),
             [
                 Prompt(0),
                 Bookmark(0),
@@ -1096,6 +1128,28 @@ mod tests {
                 Prompt(2),
                 Bookmark(3)
             ],
+        );
+    }
+
+    #[test]
+    fn test_minimap_groups_prompt_marks_even_when_reply_marks_fit_separately() {
+        use MinimapRow::{Bookmark, Prompt};
+        let entries = [4, 4, 6, 6];
+        let rows = minimap_rows([Some(1), None, Some(9)].into_iter(), entries.into_iter());
+        assert_eq!(
+            rows,
+            [
+                Prompt(0),
+                Bookmark(0),
+                Bookmark(1),
+                Bookmark(2),
+                Bookmark(3),
+                Prompt(2)
+            ],
+        );
+        assert_eq!(
+            minimap_units(&rows, &entries, 5, |entry| entry == 4),
+            [0..1, 1..3, 3..4, 4..5, 5..6],
         );
     }
 
@@ -1124,10 +1178,13 @@ mod tests {
     #[test]
     fn test_zepi_dense_minimap_groups_bookmarks_by_answer_first() {
         let entries = [2, 2, 4, 4];
-        let rows = minimap_rows([1, 3, 5].into_iter(), entries.into_iter());
-        assert_eq!(minimap_units(&rows, &entries, rows.len()).len(), rows.len());
+        let rows = minimap_rows([1, 3, 5].into_iter().map(Some), entries.into_iter());
         assert_eq!(
-            minimap_units(&rows, &entries, 5),
+            minimap_units(&rows, &entries, rows.len(), |_| false).len(),
+            rows.len(),
+        );
+        assert_eq!(
+            minimap_units(&rows, &entries, 5, |_| false),
             [0..1, 1..3, 3..4, 4..6, 6..7]
         );
     }

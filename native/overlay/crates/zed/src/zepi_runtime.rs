@@ -134,6 +134,7 @@ pub fn configure() -> Result<Option<PathBuf>> {
                         env::set_var("ZEPI_NODE", node);
                     }
                 }
+                env::set_var("ZEPI_USER_DATA_DIR", &state_root);
                 env::set_var("ZEPI_PI_CONFIG_DIR", &pi_dir);
                 env::set_var("ZEPI_INSTALLED_RUNTIME", "1");
                 let browsers = payload.join("browsers");
