@@ -11,7 +11,10 @@ use ui::{ListItem, ListSubHeader, ScrollAxes, Scrollbars};
 use super::*;
 
 const MARK_SPACING: f32 = 10.;
-const MARK_HEIGHT: f32 = 3.;
+pub(super) const MARK_HEIGHT: f32 = 3.;
+pub(super) const MARK_WIDTH: f32 = 10.;
+pub(super) const ACTIVE_MARK_WIDTH: f32 = 14.;
+pub(super) const ACTIVE_MARK_HEIGHT: f32 = 5.;
 const MINIMAP_WIDTH: f32 = 18.;
 const MINIMAP_INSET_Y: f32 = 24.;
 const MINIMAP_RIGHT: f32 = 14.;
@@ -141,11 +144,8 @@ fn prompts(entries: &[AgentThreadEntry]) -> impl Iterator<Item = (usize, &Messag
         .filter_map(|(index, entry)| Some((index, navigation_prompt(entry)?)))
 }
 
-fn prompt_row_in_viewport(list: &ListState, prompts: &[(usize, &MessageContent)]) -> Option<usize> {
+fn viewport_reference_y(list: &ListState) -> Pixels {
     let viewport = list.viewport_bounds();
-    if viewport.size.height <= px(0.) {
-        return None;
-    }
     let max_offset = list.max_offset_for_scrollbar().y;
     let progress = if max_offset > px(0.) {
         (-list.scroll_px_offset_for_scrollbar().y / max_offset).clamp(0., 1.)
@@ -153,7 +153,23 @@ fn prompt_row_in_viewport(list: &ListState, prompts: &[(usize, &MessageContent)]
         1.
     };
     // Sweep the viewport so scrolling can reach both the first and last prompts.
-    let y = viewport.top() + viewport.size.height * progress;
+    viewport.top() + viewport.size.height * progress
+}
+
+fn nearer_to_reference(top: Pixels, other: Pixels, reference: Pixels) -> bool {
+    if other <= reference {
+        other <= top && top <= reference
+    } else {
+        top < other
+    }
+}
+
+fn prompt_row_in_viewport(list: &ListState, prompts: &[(usize, &MessageContent)]) -> Option<usize> {
+    let viewport = list.viewport_bounds();
+    if viewport.size.height <= px(0.) {
+        return None;
+    }
+    let y = viewport_reference_y(list);
     let top_item = list.logical_scroll_top().item_ix;
     let start = prompts.partition_point(|(index, _)| *index < top_item);
     let mut current = None;
@@ -248,6 +264,51 @@ fn row_from_pointer(pointer_y: Pixels, rail_top: Pixels, rail: Pixels, count: us
     }
     let progress = (f32::from(pointer_y - rail_top) / f32::from(rail)).clamp(0., 1.);
     ((progress * (count - 1) as f32).round() as usize).min(count - 1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MinimapRow {
+    Prompt(usize),
+    Bookmark(usize),
+}
+
+fn minimap_rows(
+    prompts: impl Iterator<Item = usize>,
+    bookmarks: impl Iterator<Item = usize>,
+) -> Vec<MinimapRow> {
+    let mut rows: Vec<_> = prompts
+        .enumerate()
+        .map(|(row, entry)| (entry, MinimapRow::Prompt(row)))
+        .chain(
+            bookmarks
+                .enumerate()
+                .map(|(row, entry)| (entry, MinimapRow::Bookmark(row))),
+        )
+        .collect();
+    rows.sort_by_key(|(entry, _)| *entry);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn minimap_units(
+    rows: &[MinimapRow],
+    bookmark_entries: &[usize],
+    capacity: usize,
+) -> Vec<Range<usize>> {
+    let dense = rows.len() > capacity;
+    let mut units: Vec<Range<usize>> = Vec::new();
+    for (index, &row) in rows.iter().enumerate() {
+        if dense
+            && let Some(previous) = units.last_mut()
+            && let (MinimapRow::Bookmark(bookmark), MinimapRow::Bookmark(last)) =
+                (row, rows[previous.end - 1])
+            && bookmark_entries[bookmark] == bookmark_entries[last]
+        {
+            previous.end += 1;
+        } else {
+            units.push(index..index + 1);
+        }
+    }
+    units
 }
 
 struct ChatPromptsPopup {
@@ -439,8 +500,10 @@ impl ThreadView {
         )
     }
 
-    pub(super) fn render_chat_minimap(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn render_chat_minimap(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.supports_chat_navigation() || ChatMinimapHidden::get(cx) {
+            self.chat_bookmarks.clear_pin();
+            self.chat_bookmarks.set_current_row(None);
             return None;
         }
         let available =
@@ -455,7 +518,12 @@ impl ThreadView {
         let entries = self.thread.read(cx).entries();
         let prompts: Vec<_> = prompts(entries).collect();
         let count = prompts.len();
-        if count < 2 {
+        let bookmark_entries: Vec<_> = self.chat_bookmarks.entries().collect();
+        let rows = minimap_rows(
+            prompts.iter().map(|(entry, _)| *entry),
+            bookmark_entries.iter().copied(),
+        );
+        if rows.len() < 2 && rows.len() == count {
             return None;
         }
         // A jumped prompt stays current while it is on screen, even when the whole chat fits.
@@ -473,11 +541,84 @@ impl ThreadView {
         let current = self
             .chat_navigation
             .current_row(&self.list_state, &prompts, pinned);
-        let rail = rail_height(count, available);
-        let marks = mark_count(count, rail);
-        let hovered = self.chat_navigation.hovered.filter(|row| *row < count);
-        let hovered_mark = hovered.map(|row| mark_index(row, count, marks));
-        let current_mark = current.map(|row| mark_index(row, count, marks));
+        let viewport = self.list_state.viewport_bounds();
+        let prompt_top = current.and_then(|row| {
+            let bounds = self.list_state.bounds_for_item(prompts[row].0)?;
+            (bounds.bottom() > viewport.top()
+                && bounds.top() < viewport.bottom()
+                && bounds.size.height > px(0.))
+            .then_some(bounds.top())
+        });
+        let active_bookmark = if pinned.is_some() {
+            None
+        } else {
+            self.chat_bookmarks
+                .pinned_row(&self.list_state)
+                .or_else(|| {
+                    let reference = viewport_reference_y(&self.list_state);
+                    let visible = self.chat_bookmarks.visible_rows(&self.list_state).reduce(
+                        |current, next| {
+                            if nearer_to_reference(next.1, current.1, reference) {
+                                next
+                            } else {
+                                current
+                            }
+                        },
+                    );
+                    match (visible, prompt_top) {
+                        (Some((row, top)), other)
+                            if other
+                                .is_none_or(|other| nearer_to_reference(top, other, reference)) =>
+                        {
+                            Some(row)
+                        }
+                        (None, None) if !self.list_state.is_following_tail() => {
+                            self.chat_bookmarks.current_row()
+                        }
+                        _ => None,
+                    }
+                })
+        };
+        self.chat_bookmarks.set_current_row(active_bookmark);
+        let capacity = mark_count(rows.len(), rail_height(rows.len(), available));
+        let units = minimap_units(&rows, &bookmark_entries, capacity);
+        let rail = rail_height(units.len(), available);
+        let marks = mark_count(units.len(), rail);
+        let mut slots = vec![(Vec::new(), Vec::new()); marks];
+        let mut prompt_marks = vec![0; count];
+        for (unit, targets) in units.iter().enumerate() {
+            let mark = mark_index(unit, units.len(), marks);
+            for &target in &rows[targets.clone()] {
+                match target {
+                    MinimapRow::Prompt(prompt) => {
+                        slots[mark].0.push(prompt);
+                        prompt_marks[prompt] = mark;
+                    }
+                    MinimapRow::Bookmark(bookmark) => slots[mark].1.push(bookmark),
+                }
+            }
+        }
+        let pointer_rows: Vec<_> = units
+            .iter()
+            .map(|targets| match &rows[targets.clone()] {
+                [MinimapRow::Prompt(row)] if slots[prompt_marks[*row]].1.is_empty() => Some(*row),
+                _ => None,
+            })
+            .collect();
+        let hovered = self.chat_navigation.hovered.filter(|row| {
+            prompt_marks
+                .get(*row)
+                .is_some_and(|&mark| slots[mark].1.is_empty())
+        });
+        let hovered_mark = hovered.map(|row| prompt_marks[row]);
+        let current_mark = current
+            .filter(|_| active_bookmark.is_none())
+            .map(|row| prompt_marks[row]);
+        let hit_height = if marks > 1 {
+            ((rail - px(MARK_HEIGHT)) / (marks - 1) as f32).min(px(MARK_SPACING))
+        } else {
+            px(MARK_SPACING)
+        };
         let colors = cx.theme().colors();
         let accent = colors.border_focused;
         let muted = colors.text_muted.opacity(0.65);
@@ -528,7 +669,7 @@ impl ThreadView {
                                 }
                                 return;
                             }
-                            view.hover_chat_minimap(event.position.y, count, cx);
+                            view.hover_chat_minimap(event.position.y, &pointer_rows, cx);
                         }))
                         .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                             if !hovered && view.chat_navigation.hovered.take().is_some() {
@@ -539,17 +680,66 @@ impl ThreadView {
                             cx.stop_propagation();
                             view.jump_to_hovered_chat_prompt(cx);
                         }))
-                        .children((0..marks).map(|mark| {
-                            let active = current_mark == Some(mark) || hovered_mark == Some(mark);
-                            div()
-                                .absolute()
-                                .right(px(1.))
-                                .top(mark_top(mark, marks, rail))
-                                .h(px(MARK_HEIGHT))
-                                .w(px(if active { 14. } else { 10. }))
-                                .rounded_full()
-                                .bg(if active { accent } else { muted })
-                        }))
+                        .children(slots.into_iter().enumerate().map(
+                            |(mark, (prompt_rows, bookmark_rows))| {
+                                let active =
+                                    current_mark == Some(mark) || hovered_mark == Some(mark);
+                                let top = mark_top(mark, marks, rail);
+                                let prompt_color = if active { accent } else { muted };
+                                if bookmark_rows.is_empty() {
+                                    let height = if active {
+                                        ACTIVE_MARK_HEIGHT
+                                    } else {
+                                        MARK_HEIGHT
+                                    };
+                                    return div()
+                                        .absolute()
+                                        .right(px(1.))
+                                        .top(top - px((height - MARK_HEIGHT) / 2.))
+                                        .h(px(height))
+                                        .w(px(if active {
+                                            ACTIVE_MARK_WIDTH
+                                        } else {
+                                            MARK_WIDTH
+                                        }))
+                                        .bg(prompt_color)
+                                        .into_any_element();
+                                }
+                                let mixed = !prompt_rows.is_empty();
+                                let items = prompt_rows
+                                    .into_iter()
+                                    .map(|row| {
+                                        let (index, content) = prompts[row];
+                                        (
+                                            index,
+                                            content.source_version(),
+                                            prompt_label(content.source_blocks()),
+                                        )
+                                    })
+                                    .collect();
+                                let button = ButtonLike::new(("chat-minimap-mark", mark))
+                                    .style(ButtonStyle::Transparent)
+                                    .size(ButtonSize::None)
+                                    .width(px(MINIMAP_WIDTH))
+                                    .height(hit_height.into())
+                                    .tab_index(0isize);
+                                div()
+                                    .id(("chat-minimap-mark-hit", mark))
+                                    .absolute()
+                                    .right_0()
+                                    .top(top - (hit_height - px(MARK_HEIGHT)) / 2.)
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(self.render_chat_bookmark_mark(
+                                        button,
+                                        &bookmark_rows,
+                                        items,
+                                        mixed.then_some((prompt_color, active)),
+                                        active_bookmark,
+                                        cx,
+                                    ))
+                                    .into_any_element()
+                            },
+                        ))
                         .children(hovered.map(|row| {
                             let (index, content) = prompts[row];
                             // Fixed slot so sweeping the rail reads like flipping pages.
@@ -591,13 +781,18 @@ impl ThreadView {
         )
     }
 
-    fn hover_chat_minimap(&mut self, pointer_y: Pixels, count: usize, cx: &mut Context<Self>) {
+    fn hover_chat_minimap(
+        &mut self,
+        pointer_y: Pixels,
+        rows: &[Option<usize>],
+        cx: &mut Context<Self>,
+    ) {
         let Some(bounds) = self.chat_navigation.rail_bounds.get() else {
             return;
         };
-        let row = row_from_pointer(pointer_y, bounds.top(), bounds.size.height, count);
-        if self.chat_navigation.hovered != Some(row) {
-            self.chat_navigation.hovered = Some(row);
+        let row = rows[row_from_pointer(pointer_y, bounds.top(), bounds.size.height, rows.len())];
+        if self.chat_navigation.hovered != row {
+            self.chat_navigation.hovered = row;
             cx.notify();
         }
     }
@@ -630,6 +825,7 @@ impl ThreadView {
         if !is_current {
             return;
         }
+        self.chat_bookmarks.clear_pin();
         self.chat_navigation.highlight = Some((index, version));
         self.chat_navigation.pinned = Some((index, version));
         let viewport = self.list_state.viewport_bounds();
@@ -695,6 +891,44 @@ mod tests {
     }
 
     #[test]
+    fn test_zepi_chat_minimap_interleaves_bookmarks_and_prompts() {
+        use MinimapRow::{Bookmark, Prompt};
+        assert_eq!(
+            minimap_rows([1, 4, 9].into_iter(), [2, 2, 6, 10].into_iter()),
+            [
+                Prompt(0),
+                Bookmark(0),
+                Bookmark(1),
+                Prompt(1),
+                Bookmark(2),
+                Prompt(2),
+                Bookmark(3)
+            ],
+        );
+    }
+
+    #[test]
+    fn test_zepi_dense_minimap_groups_bookmarks_by_answer_first() {
+        let entries = [2, 2, 4, 4];
+        let rows = minimap_rows([1, 3, 5].into_iter(), entries.into_iter());
+        assert_eq!(minimap_units(&rows, &entries, rows.len()).len(), rows.len());
+        assert_eq!(
+            minimap_units(&rows, &entries, 5),
+            [0..1, 1..3, 3..4, 4..6, 6..7]
+        );
+    }
+
+    #[test]
+    fn test_zepi_minimap_reference_prefers_the_last_visible_target_it_reached() {
+        let reference = px(100.);
+        assert!(nearer_to_reference(px(80.), px(40.), reference));
+        assert!(!nearer_to_reference(px(125.), px(80.), reference));
+        assert!(nearer_to_reference(px(115.), px(125.), reference));
+        assert!(nearer_to_reference(px(90.), px(115.), reference));
+        assert!(!nearer_to_reference(px(40.), px(80.), reference));
+    }
+
+    #[test]
     fn minimap_fills_the_rail_and_groups_only_when_it_must() {
         assert_eq!(rail_height(2, px(600.)), px(13.));
         assert_eq!(rail_height(400, px(600.)), px(600.));
@@ -726,7 +960,10 @@ mod tests {
 
         impl Render for PromptViewport {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                list(self.0.clone(), |_, _, _| div().h(px(30.)).into_any_element()).size_full()
+                list(self.0.clone(), |_, _, _| {
+                    div().h(px(30.)).into_any_element()
+                })
+                .size_full()
             }
         }
 

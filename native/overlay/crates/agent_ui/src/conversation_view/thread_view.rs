@@ -797,6 +797,7 @@ impl PermissionSelection {
 }
 
 
+mod zepi_chat_bookmarks;
 mod zepi_chat_navigation;
 #[cfg(all(windows, feature = "audio"))]
 mod zepi_voice;
@@ -902,6 +903,7 @@ pub struct ThreadView {
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
     chat_navigation: zepi_chat_navigation::ChatNavigation,
+    chat_bookmarks: zepi_chat_bookmarks::ChatBookmarks,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1517,6 +1519,7 @@ impl ThreadView {
             thread_search_bar: None,
             thread_search_visible: false,
             chat_navigation: Default::default(),
+            chat_bookmarks: Default::default(),
         };
 
         this.zepi_restore_queue(window, cx);
@@ -1539,6 +1542,7 @@ impl ThreadView {
                     let scroll_top = list_state.logical_scroll_top();
                     let _ = thread_view.update(cx, |this, cx| {
                         this.chat_navigation.clear_pin();
+                        this.chat_bookmarks.clear_pin();
                         if let Some(thread) = this.as_native_thread(cx) {
                             thread.update(cx, |thread, _cx| {
                                 thread.set_ui_scroll_position(Some(scroll_top));
@@ -9999,6 +10003,9 @@ impl ThreadView {
                 ContextMenu::build(window, cx, move |menu, _, cx| {
                     let this = entity.read(cx);
                     let is_at_top = this.list_state.logical_scroll_top().item_ix == 0;
+                    let menu = menu.when_some(markdown.as_ref(), |menu, markdown| {
+                        this.chat_bookmark_menu(menu, entry_ix, markdown, entity.downgrade(), cx)
+                    });
                     let markdown = markdown.as_ref().map(|markdown| markdown.read(cx));
                     let context_menu_link =
                         markdown.and_then(|markdown| markdown.context_menu_link().cloned());
@@ -13135,12 +13142,13 @@ impl ThreadView {
                     cx,
                 )
             } else {
-                self.render_markdown(
+                let rendered = self.render_markdown(
                     markdown.clone(),
                     crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx),
                     cx,
-                )
-                .into_any()
+                );
+                self.with_chat_bookmark_highlights(rendered, entry_ix, markdown, cx)
+                    .into_any()
             }
         } else if let Some((resource, _)) = content.embedded_resource() {
             if tool_call.is_some() {
@@ -15297,6 +15305,7 @@ impl Render for ThreadView {
             })
             .map(|this| {
                 if has_messages {
+                    self.refresh_chat_bookmarks(cx);
                     let minimap = self.render_chat_minimap(cx);
                     let list = self.render_entries(cx).when(minimap.is_some(), |list| {
                         list.pr(zepi_chat_navigation::MINIMAP_INSET)

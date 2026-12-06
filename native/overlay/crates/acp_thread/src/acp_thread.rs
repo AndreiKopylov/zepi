@@ -4005,6 +4005,7 @@ pub struct AcpThread {
     pending_terminal_exit: HashMap<acp_v2::TerminalId, acp_v1::TerminalExitStatus>,
     had_error: bool,
     zepi_turn: ZepiTurnState,
+    zepi_saved_message_ids: HashMap<String, String>,
     local_execution_error: Option<Arc<anyhow::Error>>,
     /// The user's unsent prompt text, persisted so it can be restored when reloading the thread.
     draft_prompt: Option<Vec<acp_v2::ContentBlock>>,
@@ -4370,6 +4371,7 @@ impl AcpThread {
             pending_terminal_exit: HashMap::default(),
             had_error: false,
             zepi_turn: ZepiTurnState::default(),
+            zepi_saved_message_ids: HashMap::default(),
             local_execution_error: None,
             draft_prompt: None,
             draft_prompt_revision: 0,
@@ -4703,6 +4705,24 @@ impl AcpThread {
     }
 
     pub fn zepi_turn(&self) -> &ZepiTurnState { &self.zepi_turn }
+
+    pub fn zepi_saved_message_id<'a>(&'a self, identity: &'a MessageIdentity) -> Option<&'a str> {
+        let MessageIdentity::Legacy(Some(id)) = identity else {
+            return None;
+        };
+        let id: &str = id.0.as_ref();
+        if id.starts_with("zepi-live:") {
+            self.zepi_saved_message_ids.get(id).map(String::as_str)
+        } else {
+            Some(id)
+        }
+    }
+
+    pub fn has_pending_markdown_text(&self, markdown: &Entity<Markdown>) -> bool {
+        self.streaming_text_buffer.as_ref().is_some_and(|buffer| {
+            buffer.cursor.pending_bytes > 0 && buffer.target.markdown.entity_id() == markdown.entity_id()
+        })
+    }
 
     /// Distinguishes a received snapshot from the default Idle used by new sessions.
     pub fn has_received_session_state(&self) -> bool {
@@ -5410,7 +5430,23 @@ impl AcpThread {
             acp_v1::SessionUpdate::Notice(notice) => {
                 self.push_notice(notices::from_v1(notice).map_err(acp_v1::Error::from)?, cx);
             }
-            acp_v1::SessionUpdate::SessionInfoUpdate(info_update) => {
+            acp_v1::SessionUpdate::SessionInfoUpdate(mut info_update) => {
+                let saved = info_update.meta.as_mut().and_then(|meta| meta.remove("zepiMessageSaved"));
+                if saved.is_some() && info_update.meta.as_ref().is_some_and(|meta| meta.is_empty()) {
+                    info_update.meta = None;
+                }
+                if let Some(saved) = saved
+                    && let Some(live) = saved.get("liveId").and_then(serde_json::Value::as_str)
+                    && let Some(id) = saved.get("messageId").and_then(serde_json::Value::as_str)
+                    && live.starts_with("zepi-live:")
+                    && !id.is_empty()
+                    && !id.starts_with("zepi-live:")
+                {
+                    self.zepi_saved_message_ids
+                        .entry(live.to_owned())
+                        .or_insert_with(|| id.to_owned());
+                    cx.notify();
+                }
                 if let Some(state) = info_update.meta.as_ref().and_then(|meta| meta.get("zepiTurn"))
                     .and_then(|value| serde_json::from_value::<ZepiTurnState>(value.clone()).ok())
                     .filter(|state| state.version == 1)
@@ -23848,6 +23884,29 @@ mod tests {
         repeated.await;
         assert_eq!(request.await.unwrap().unwrap().stop_reason, acp::StopReason::Cancelled);
         assert_eq!(thread.read_with(cx, |thread, _| thread.status()), ThreadStatus::Idle);
+    }
+
+    #[gpui::test]
+    async fn test_zepi_live_message_resolves_to_its_saved_id(cx: &mut TestAppContext) {
+        init_test(cx);
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let connection = Rc::new(FakeAgentConnection::new());
+        let thread = cx.update(|cx| {
+            connection.new_session(project, PathList::new(&[Path::new(path!("/test"))]), cx)
+        }).await.unwrap();
+        thread.update(cx, |thread, cx| {
+            let live = MessageIdentity::Legacy(Some(acp_v1::MessageId::new("zepi-live:reply")));
+            let replayed = MessageIdentity::Legacy(Some(acp_v1::MessageId::new("saved")));
+            assert_eq!(thread.zepi_saved_message_id(&live), None);
+            thread.handle_session_update(acp_v1::SessionUpdate::SessionInfoUpdate(
+                acp_v1::SessionInfoUpdate::new().meta(acp_v1::Meta::from_iter([(
+                    "zepiMessageSaved".into(),
+                    serde_json::json!({"liveId": "zepi-live:reply", "messageId": "saved"}),
+                )])),
+            ), cx).unwrap();
+            assert_eq!(thread.zepi_saved_message_id(&live), thread.zepi_saved_message_id(&replayed));
+            assert_eq!(thread.zepi_saved_message_id(&live), Some("saved"));
+        });
     }
 
     #[gpui::test]

@@ -9,10 +9,15 @@ All notable changes to Zepi are documented here. The format follows
 ### Added
 
 - Jump to any pi chat prompt from the right-edge minimap, which fills the available height and previews the prompt and its answer on hover, or browse all prompts in **Chat Navigation**. Hide or show the minimap with `Alt+Shift+M` or from the chat options menu.
+- Use **Mark Selection** to save color highlights on selected text in completed pi replies. Marks
+  survive reopening the chat, and matching minimap markers jump to the exact highlighted text.
+  Remove a mark from its right-click menu, or select a range to remove all overlapping marks.
 - Use **Clone Thread** in the sidebar to copy a saved pi conversation, or **Fork from Here** on one of your messages to start a new chat with the preceding history and that message in the draft.
 
 ### Fixed
 
+- Make chat minimap markers easier to click. The active marker tracks visible prompts and marked
+  text as you scroll, and clicking a fully visible prompt highlights it without moving the chat.
 - Keep Word and PowerPoint previews in sync when a file changes during loading. Preserve the displaced workbook and report a conflict if an external save races with Zepi's Windows XLSX save.
 - Retry transient pi session ownership errors and stop the session if its lease can no longer be verified, rather than letting two agents continue the same task.
 - Preserve simultaneous Browser and MCP settings edits, and support Browser install paths containing apostrophes.

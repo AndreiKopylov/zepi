@@ -103,6 +103,8 @@ test("existing ACP adapter retains sessions and delegates edits to editor buffer
   const updates: string[] = [];
   const replayed: string[] = [];
   const locations: string[] = [];
+  const replyIds = new Map<string, string>();
+  const savedIds = new Map<string, string>();
   await writeFile(path, "export const value = 'disk';\n");
   await writeFile(join(cwd, "settings.json"), JSON.stringify({ defaultProvider: "zepi-fixture", defaultModel: "scripted", defaultThinkingLevel: "off" }));
   const fixture = await fixtureModel(cwd, [
@@ -122,7 +124,14 @@ test("existing ACP adapter retains sessions and delegates edits to editor buffer
     .onNotification(methods.client.session.update, ({params}) => {
       updates.push(params.sessionId);
       if (params.update.sessionUpdate === "tool_call") locations.push(...(params.update.locations ?? []).map(location => location.path));
-      if (params.update.sessionUpdate === "agent_message_chunk" && params.update.content.type === "text") replayed.push(params.update.content.text);
+      if (params.update.sessionUpdate === "agent_message_chunk" && params.update.content.type === "text") {
+        replayed.push(params.update.content.text);
+        if (params.update.messageId) replyIds.set(params.update.content.text, params.update.messageId);
+      }
+      if (params.update.sessionUpdate === "session_info_update") {
+        const saved = params.update._meta?.zepiMessageSaved as {liveId: string; messageId: string} | undefined;
+        if (saved) savedIds.set(saved.liveId, saved.messageId);
+      }
     });
   const connection = app.connect({readable:toClient.readable,writable:toAgent.writable});
   try {
@@ -137,6 +146,11 @@ test("existing ACP adapter retains sessions and delegates edits to editor buffer
     assert.deepEqual(locations, [path, path], "relative read and absolute edit locations must both resolve to the session file");
     assert.match(buffer,/'edited'/);
     assert.match(await readFile(path,"utf8"),/'disk'/);
+    const reply = "Updated the editor buffer.";
+    const liveId = replyIds.get(reply);
+    assert.match(liveId ?? "", /^zepi-live:/);
+    const savedId = savedIds.get(liveId!);
+    assert.ok(savedId, "the live reply should have an ID from the journal");
     assert.equal((await prompt(a.sessionId,"What was my marker?")).stopReason,"end_turn");
     const b = await connection.agent.request(methods.agent.session.new,{cwd,mcpServers:[]});
     assert.notEqual(a.sessionId,b.sessionId);
@@ -158,6 +172,7 @@ test("existing ACP adapter retains sessions and delegates edits to editor buffer
     await connection.agent.request(methods.agent.session.load,load);
     assert.match(replayed.join(""), /apricot/);
     assert.match(replayed.join(""), /Updated the editor buffer/);
+    assert.equal(replyIds.get(reply), savedId, "the restored reply should have the same journal ID");
     assert.deepEqual(locations, [path, path], "restored file navigation must match the live turn");
     assert.equal(fixture.requests(),5, "history replay must not call the model");
   } catch (error) {

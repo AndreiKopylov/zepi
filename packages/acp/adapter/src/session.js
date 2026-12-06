@@ -41,6 +41,7 @@ export class PiSession {
     disposed = false;
     unsubscribe;
     activeTurn;
+    liveAssistantId;
     steerChain = Promise.resolve();
     configReserved = false;
     cleanupDirty = false;
@@ -101,8 +102,33 @@ export class PiSession {
                 : undefined;
             if (event.type === "tool_execution_end")
                 this.failedMcpResults.delete(event.toolCallId);
-            for (const update of translateEvent(event, failedResult))
-                this.enqueue(this.linkFileRefs(update));
+            for (const update of translateEvent(event, failedResult)) {
+                if (event.type === "message_update") {
+                    this.liveAssistantId ??= `zepi-live:${randomUUID()}`;
+                    update.messageId = this.liveAssistantId;
+                }
+                const linked = this.linkFileRefs(update);
+                if (linked.sessionUpdate !== "agent_message_chunk" || linked.content?.type !== "text" || linked.content.text)
+                    this.enqueue(linked);
+            }
+            if (event.type === "message_end" && event.message.role === "assistant")
+                this.finishAssistantMessage(event.message);
+        });
+    }
+    finishAssistantMessage(message) {
+        const liveId = this.liveAssistantId;
+        if (!liveId) return;
+        this.liveAssistantId = undefined;
+        const held = this.fileLinks.flush();
+        this.fileLinks = createFileLinker(this.cwd, this.getFileIndex);
+        if (held) this.enqueue({sessionUpdate: "agent_message_chunk", messageId: liveId, content: {type: "text", text: held}});
+        // Pi appends the journal entry synchronously after notifying message_end listeners.
+        queueMicrotask(() => {
+            if (!this.manager.getSessionFile()) return;
+            const leaf = this.manager.getLeafEntry();
+            const entry = leaf?.type === "message" && leaf.message === message ? leaf
+                : this.manager.getBranch().findLast(entry => entry.type === "message" && entry.message === message);
+            if (entry) this.enqueue({sessionUpdate: "session_info_update", _meta: {zepiMessageSaved: {liveId, messageId: entry.id}}});
         });
     }
     linkFileRefs(update) {
@@ -203,6 +229,8 @@ export class PiSession {
         })
             .finally(() => {
             this.pump = undefined;
+            if (!this.stopped && this.pending.length > 0)
+                this.startPump();
         });
         this.pump.catch(() => undefined);
     }
@@ -278,7 +306,8 @@ export class PiSession {
         if (turn.completed)
             return;
         const held = this.fileLinks.flush();
-        if (held) this.enqueue({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: held } });
+        if (held) this.enqueue({ sessionUpdate: "agent_message_chunk", messageId: this.liveAssistantId, content: { type: "text", text: held } });
+        this.liveAssistantId = undefined;
         const state = {version: 1, id: turn.zepiId, status: terminalTurnStatus(outcome)};
         try {
             this.ownership?.check();
