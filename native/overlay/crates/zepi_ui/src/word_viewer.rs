@@ -14,7 +14,7 @@ use crate::slides_viewer::{
 };
 use crate::slides_viewer::{office_knob, office_thumb_color, place_region_toolbar};
 use wordcraft_doc::Document;
-use wordcraft_layout::{DocLayout, LayoutCache, LayoutOptions, Placed, ViewMode};
+use wordcraft_layout::{DocLayout, LayoutCache, LayoutOptions, Placed};
 use wordcraft_render::{RenderOptions, render_page};
 use editor::{Editor, EditorEvent, EditorMode};
 use gpui::prelude::*;

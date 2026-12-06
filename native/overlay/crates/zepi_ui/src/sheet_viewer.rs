@@ -11,7 +11,6 @@ use editor::Editor;
 #[allow(unused_imports)]
 use gpui::{
     App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, Hsla,
-    WindowTextSystem,
     InteractiveElement, IntoElement, MouseDownEvent, MouseButton, ParentElement, Point,
     KeyDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString, Styled,
     Task, Window, actions, div, px,
@@ -141,27 +140,6 @@ pub fn init(cx: &mut App) {
     register_serializable_item::<SheetView>(cx);
 }
 
-const NLCH: char = '\n';
-
-/// Exact pixel width of a single line of text in the given font.
-fn shape_width(ts: &WindowTextSystem, text: &str, font: &gpui::Font, size: Pixels) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let run = gpui::TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    f32::from(
-        ts.shape_line(SharedString::from(text), size, &[run], None)
-            .width(),
-    )
-}
-
 fn splice_runs(runs: &mut Vec<RichRun>, old: &str, new: &str) {
     let oc: Vec<char> = old.chars().collect();
     let nc: Vec<char> = new.chars().collect();
@@ -185,23 +163,6 @@ fn splice_runs(runs: &mut Vec<RichRun>, old: &str, new: &str) {
     }
     if let Some(c) = cur { if !buf.is_empty() { out.push(RichRun { text: buf, ..c }); } }
     *runs = out;
-}
-
-fn edit_font(name: &str, bold: bool, italic: bool) -> gpui::Font {
-    gpui::Font {
-        family: SharedString::from(name.to_string()),
-        weight: if bold {
-            gpui::FontWeight::BOLD
-        } else {
-            gpui::FontWeight::default()
-        },
-        style: if italic {
-            gpui::FontStyle::Italic
-        } else {
-            gpui::FontStyle::default()
-        },
-        ..Default::default()
-    }
 }
 
 /// 0-based column index to spreadsheet letters (A, B, ..., AA, ...).
@@ -749,8 +710,6 @@ pub struct SheetView {
     watch_task: Option<Task<()>>,
     saving: bool,
     edit_rect_cache: Option<(f32, f32, f32, f32)>,
-    edit_font_px: f32,
-    edit_font_cur: gpui::Font,
     caret_on: bool,
     edit_drag: bool,
     edit_layout: Vec<(f32, f32, Vec<(usize, usize, f32, f32, Vec<f32>)>)>,
@@ -807,8 +766,6 @@ impl SheetView {
             watch_task: None,
             saving: false,
             edit_rect_cache: None,
-            edit_font_px: 12.0,
-            edit_font_cur: gpui::Font::default(),
             caret_on: true,
             edit_drag: false,
             edit_layout: Vec::new(),
@@ -1189,47 +1146,6 @@ impl SheetView {
         Some((left, top, width, height))
     }
 
-    /// Caret bar position inside the edit overlay, measured by text shaping.
-    fn edit_lines(&self, inner_w: f32, window: &Window) -> Vec<String> {
-        let ts = window.text_system();
-        let font = &self.edit_font_cur;
-        let size = px(self.edit_font_px.max(6.0));
-        let mut out = Vec::new();
-        for para in self.edit_buffer.split('\n') {
-            let mut cur = String::new();
-            let mut curw = 0.0f32;
-            for word in para.split_inclusive(' ') {
-                let w = shape_width(ts, word, font, size);
-                if curw + w > inner_w && !cur.is_empty() { out.push(cur.clone()); cur.clear(); curw = 0.0; }
-                cur.push_str(word);
-                curw += w;
-            }
-            out.push(cur);
-        }
-        out
-    }
-
-    fn caret_pos(&self, left: f32, top: f32, width: f32, font_size: f32, window: &Window) -> (f32, f32) {
-        let ts = window.text_system();
-        let font = &self.edit_font_cur;
-        let size = px(font_size);
-        let inner_w = (width - 6.0).max(10.0);
-        let line_h = font_size * 1.25;
-        let lines = self.edit_lines(inner_w, window);
-        let mut pos = 0usize;
-        for (idx, line) in lines.iter().enumerate() {
-            let lc = line.chars().count();
-            if self.edit_caret <= pos + lc {
-                let prefix: String = self.edit_buffer.chars().skip(pos).take(self.edit_caret - pos).collect();
-                let w = shape_width(ts, &prefix, font, size);
-                return (left + 3.0 + w, top + 1.0 + idx as f32 * line_h);
-            }
-            pos += lc;
-            if self.edit_buffer.chars().nth(pos) == Some('\n') { pos += 1; }
-        }
-        (left + 3.0, top + 1.0 + lines.len().saturating_sub(1) as f32 * line_h)
-    }
-
     /// Map a click inside the edit overlay to a caret offset using the same wrapped layout as the render.
     fn click_caret(&self, x: f32, y: f32) -> usize {
         let n = self.edit_buffer.chars().count();
@@ -1448,18 +1364,6 @@ impl SheetView {
         self.edit_caret = self.edit_buffer.chars().count();
         self.edit_sel_anchor = None;
         self.caret_on = true;
-        if let Some((_, _, _, _)) = self.edit_cell_rect(cx) {
-            let item = self.item.read(cx);
-            if let Some(wb) = item.wb.as_ref() {
-                if let Some(sheet) = wb.sheets.get(self.sheet) {
-                    let st = wb
-                        .styles
-                        .get(sheet.style_id(CellRef::new(self.edit_row, self.edit_col)));
-                    self.edit_font_px = (st.font.size * 4.0 / 3.0 * self.zoom).clamp(8.0, 40.0);
-                    self.edit_font_cur = edit_font(&st.font.name, st.font.bold, st.font.italic);
-                }
-            }
-        }
         self.edit_runs = {
             let item = self.item.read(cx);
             let mut found = None;

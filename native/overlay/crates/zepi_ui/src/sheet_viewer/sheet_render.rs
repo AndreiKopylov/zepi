@@ -711,16 +711,11 @@ impl gpui::Render for SheetView {
         if self.editing {
             if let Some((left, top, width, height)) = edit_rect {
                 let estyle = styles.get(sheet.style_id(CellRef::new(self.edit_row, self.edit_col)));
-                let font_size = (estyle.font.size * office_knob_f("sheet.fontScale", 4.0 / 3.0) as f32 * zoom).clamp(1.0, 40.0);
-                let st_bold = estyle.font.bold;
-                let st_italic = estyle.font.italic;
                 let edit_bg = if estyle.fill.pattern == PatternType::Solid {
                     model_color_hsla(&estyle.fill.fg, cell_bg, &wb.theme.colors)
                 } else {
                     cell_bg
                 };
-                self.edit_font_px = font_size;
-                self.edit_font_cur = edit_font(&estyle.font.name, st_bold, st_italic);
                 let (th, tdiv) = edit_text.take().unwrap_or((height, div().w_full()));
                 let h = height.max(th + 2.0);
                 self.edit_rect_cache = Some((left, top, width, h));

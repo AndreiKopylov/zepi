@@ -479,6 +479,7 @@ fn parse_cat_numbered_line(line: &str) -> Option<(u32, &str)> {
     Some((number.parse().ok()?, text))
 }
 
+#[cfg(test)]
 #[derive(IntoElement)]
 struct CatNumberedCodeBlock {
     markdown: Entity<Markdown>,
@@ -487,6 +488,7 @@ struct CatNumberedCodeBlock {
     copy_button_id: String,
 }
 
+#[cfg(test)]
 impl RenderOnce for CatNumberedCodeBlock {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         self.markdown
