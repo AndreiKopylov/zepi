@@ -124,6 +124,10 @@ struct LoadedWorkbook {
     calc: Calc,
 }
 
+fn sheet_font_scale() -> f32 {
+    office_knob_f("sheet.fontScale", 4.0 / 3.0) as f32
+}
+
 fn load_workbook(path: &Path) -> anyhow::Result<LoadedWorkbook> {
     let (bytes, disk) = read_stamped(path)?;
     let stamp = WorkbookStamp::new(disk, &bytes);
@@ -131,7 +135,7 @@ fn load_workbook(path: &Path) -> anyhow::Result<LoadedWorkbook> {
     fill_missing_formulas(&mut wb);
     let mut calc = Calc::new();
     calc.rebuild(&wb);
-    SheetView::autofit_display_rows(&mut wb, office_knob_f("sheet.fontScale", 1.25) as f32);
+    SheetView::autofit_display_rows(&mut wb, sheet_font_scale());
     Ok(LoadedWorkbook { wb, stamp, report, calc })
 }
 

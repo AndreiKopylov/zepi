@@ -938,8 +938,7 @@ impl SlidesView {
     }
 }
 
-// shared knobs for office viewers (slides today, word later):
-// zepi.officeViewer section in the Zed settings.json
+// Shared viewer settings live under `zepi.office`.
 pub(crate) fn office_knob(key: &str, default: u64) -> u64 {
     office_value(key).and_then(|value| value.as_u64()).unwrap_or(default)
 }
