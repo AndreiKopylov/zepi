@@ -45,6 +45,44 @@ test('official tool duration survives live/replay with arbitrary plugin details 
 });
 
 
+test('a live assistant message receives its own journal ID only after persistence', async () => {
+  const {PiSession} = await import('../adapter/src/session.js');
+  const {replayEntry} = await import('../adapter/src/replay.js');
+  type Entry = {type: 'message'; id: string; message: {role: 'assistant'; content: {type: 'text'; text: string}[]}};
+  type Update = {sessionUpdate: string; messageId?: string; _meta?: {zepiMessageSaved?: {liveId: string; messageId: string}}};
+  let emit!: (event: unknown) => void;
+  const journal: Entry[] = [];
+  const updates: Update[] = [];
+  const session = new PiSession({
+    cwd: process.cwd(),
+    session: {agent: {}, subscribe(listener: typeof emit) { emit = listener; return () => {}; }},
+    manager: {getSessionFile: () => 'session.jsonl', getLeafEntry: () => journal.at(-1), getBranch: () => journal},
+    client: {notify: async (_method: string, params: {update: Update}) => { updates.push(params.update); }},
+  } as unknown as ConstructorParameters<typeof PiSession>[0]);
+  session.publishUsage = () => {};
+  const message: Entry['message'] = {role: 'assistant', content: [{type: 'text', text: 'Same text'}]};
+  const other = structuredClone(message);
+  emit({type: 'message_update', assistantMessageEvent: {type: 'text_delta', delta: 'Same text'}});
+  emit({type: 'message_end', message});
+  assert.equal(updates.some(update => update._meta?.zepiMessageSaved), false);
+  const persisted: Entry = {type: 'message', id: 'my-record', message};
+  journal.push(persisted, {type: 'message', id: 'not-my-record', message: other});
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await session.drain();
+  const liveId = updates[0]?.messageId;
+  assert.match(liveId ?? '', /^zepi-live:/);
+  assert.deepEqual(updates[1]?._meta?.zepiMessageSaved, {liveId, messageId: 'my-record'}, JSON.stringify(updates));
+  const replay = replayEntry(persisted as any)[0] as Update;
+  assert.equal(replay.messageId, updates[1]?._meta?.zepiMessageSaved?.messageId);
+
+  emit({type: 'message_update', assistantMessageEvent: {type: 'text_delta', delta: 'Same text'}});
+  emit({type: 'message_end', message: structuredClone(message)});
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await session.drain();
+  assert.notEqual(updates[2]?.messageId, liveId);
+  assert.equal(updates.length, 3);
+});
+
 test('history restores file navigation without replaying a tool', async () => {
   const {replayEntry} = await import('../adapter/src/replay.js');
   for (const name of ['read', 'edit', 'write']) {

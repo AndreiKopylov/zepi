@@ -188,6 +188,12 @@ pub struct SlidesItem {
     abs_path: PathBuf,
     pub pres: Option<Arc<Presentation>>,
     pub import_error: Option<String>,
+    loaded_stamp: Option<crate::office_file::DiskStamp>,
+}
+
+fn import_presentation(bytes: &[u8]) -> Result<Arc<Presentation>> {
+    let (pres, _warnings) = deckcraft_pptx::import_checked(bytes)?;
+    Ok(Arc::new(pres))
 }
 
 impl project::ProjectItem for SlidesItem {
@@ -214,21 +220,25 @@ impl project::ProjectItem for SlidesItem {
         let path = path.clone();
         let abs_for_err = abs_path.clone();
         Some(cx.spawn(async move |cx| {
-            let loaded = cx
+            let (attempted, loaded) = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&abs_path)?;
-                    let (pres, _warnings) = deckcraft_pptx::import_checked(&bytes)?;
-                    anyhow::Ok((pres, abs_path))
+                    let attempted = crate::disk_stamp(&abs_path);
+                    (attempted, crate::office_file::import_stamped(&abs_path, import_presentation))
                 })
                 .await;
+            let loaded = loaded.and_then(|(imported, stamp)| {
+                crate::office_file::check_stamp(&abs_for_err, stamp)?;
+                Ok((imported, stamp))
+            });
             Ok(match loaded {
-                Ok((pres, abs_path)) => cx.new(|_| SlidesItem {
+                Ok((pres, stamp)) => cx.new(|_| SlidesItem {
                     path,
                     entry_id,
-                    abs_path,
-                    pres: Some(Arc::new(pres)),
+                    abs_path: abs_for_err,
+                    pres: Some(pres),
                     import_error: None,
+                    loaded_stamp: Some(stamp),
                 }),
                 Err(error) => cx.new(|_| SlidesItem {
                     path,
@@ -236,6 +246,7 @@ impl project::ProjectItem for SlidesItem {
                     abs_path: abs_for_err,
                     pres: None,
                     import_error: Some(format!("{error:#}")),
+                    loaded_stamp: attempted,
                 }),
             })
         }))
@@ -322,8 +333,6 @@ pub struct SlidesView {
     // texture cache cannot serve stale pixels after the file changed
     raster_gen: u32,
     image_tag: u32,
-    // mtime+size of the bytes currently shown; the poll compares against it
-    loaded_stamp: Option<(u64, u64)>,
 }
 
 fn arm_timer(
@@ -368,7 +377,6 @@ impl SlidesView {
         project: Entity<Project>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let loaded_stamp = crate::disk_stamp(&item.read(cx).abs_path);
         let mut this = Self {
             item,
             focus_handle: cx.focus_handle(),
@@ -398,7 +406,6 @@ impl SlidesView {
             stale: HashMap::default(),
             raster_gen: 0,
             image_tag: next_image_tag(),
-            loaded_stamp,
         };
         this.ensure(0, cx);
         // Worktree events can be missed when a writer replaces the file (python-pptx and
@@ -408,7 +415,10 @@ impl SlidesView {
                 .timer(Duration::from_secs(2))
                 .await;
             let Ok((abs, loaded)) =
-                this.read_with(cx, |this, cx| (this.item.read(cx).abs_path.clone(), this.loaded_stamp))
+                this.read_with(cx, |this, cx| {
+                    let item = this.item.read(cx);
+                    (item.abs_path.clone(), item.loaded_stamp)
+                })
             else {
                 break;
             };
@@ -470,11 +480,7 @@ impl SlidesView {
                 let abs_try = abs.clone();
                 imported = cx
                     .background_executor()
-                    .spawn(async move {
-                        let bytes = std::fs::read(&abs_try)?;
-                        let (pres, _warnings) = deckcraft_pptx::import_checked(&bytes)?;
-                        anyhow::Ok(Arc::new(pres))
-                    })
+                    .spawn(async move { crate::office_file::import_stamped(&abs_try, import_presentation) })
                     .await;
                 if imported.is_ok() {
                     break;
@@ -486,15 +492,15 @@ impl SlidesView {
             }
             let _ = this.update(cx, |this, cx| {
                 this._watch_task = None;
-                let again = std::mem::take(&mut this.reload_again);
+                let mut again = std::mem::take(&mut this.reload_again);
                 match imported {
-                    Ok(pres) => {
+                    Ok((pres, stamp)) if crate::disk_stamp(&abs) == Some(stamp) => {
                         log::info!("slides_viewer: presentation reloaded from disk");
                         item.update(cx, |item, _| {
                             item.pres = Some(pres);
                             item.import_error = None;
+                            item.loaded_stamp = Some(stamp);
                         });
-                        this.loaded_stamp = crate::disk_stamp(&item.read(cx).abs_path);
                         this.raster_gen = this.raster_gen.wrapping_add(1);
                         this.stale = std::mem::take(&mut this.cache);
                         this.order.clear();
@@ -506,6 +512,7 @@ impl SlidesView {
                         this.ensure_visible(cx);
                         cx.notify();
                     }
+                    Ok(_) => again = true,
                     Err(error) => {
                         log::warn!("slides_viewer: reload failed: {error:#}");
                     }
@@ -931,8 +938,7 @@ impl SlidesView {
     }
 }
 
-// shared knobs for office viewers (slides today, word later):
-// zepi.officeViewer section in the Zed settings.json
+// Shared viewer settings live under `zepi.office`.
 pub(crate) fn office_knob(key: &str, default: u64) -> u64 {
     office_value(key).and_then(|value| value.as_u64()).unwrap_or(default)
 }

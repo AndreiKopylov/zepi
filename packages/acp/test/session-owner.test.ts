@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {existsSync} from 'node:fs';
 import {test} from 'node:test';
-import {mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, realpath, rename, rm, writeFile} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -10,6 +12,21 @@ import {client, methods} from '@agentclientprotocol/sdk';
 import {startZepiAgent} from '../src/server.ts';
 import {sessionOwners} from '../src/session-owner.ts';
 import {fixtureModel} from './fixture-model.ts';
+
+const leasePath = (dir: string, id: string) => join(dir, 'session-owners', createHash('sha256').update(id).digest('hex')+'.json');
+const fsError = (code: string) => Object.assign(new Error(`Injected ${code}`), {code});
+function latch() {
+  let resolve!: () => void;
+  const promise=new Promise<void>(done=>{resolve=done;});
+  return {promise,resolve};
+}
+async function waitFor(check: () => boolean) {
+  for (let i=0; i<200; i++) {
+    if (check()) return;
+    await delay(10);
+  }
+  assert.fail('Timed out waiting for the heartbeat');
+}
 
 test('two ACP owners cannot reopen or replay the same task until cleanup; failures release the claim', {timeout:30_000}, async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'zepi-task-owner-')));
@@ -87,11 +104,11 @@ test('ownership survives contention and recovers only after a crashed process is
     assert.equal([a,b].filter(r=>r.status==='fulfilled').length,1);
     const claim=a.status==='fulfilled'?a:b;
     assert.equal(claim.status,'fulfilled');if(claim.status!=='fulfilled')throw new Error('Missing claim');
-    await claim.value();await claim.value();
-    const release=await second('task');
+    await claim.value.release();await claim.value.release();
+    const ownership=await second('task');
     const file=(await readdir(join(dir,'session-owners'))).find(n=>n.endsWith('.json'))!;
     assert.equal(JSON.parse(await readFile(join(dir,'session-owners',file),'utf8')).pid,process.pid);
-    await release();
+    await ownership.release();
   } finally {child.kill('SIGKILL');await rm(dir,{recursive:true,force:true});}
 });
 
@@ -100,37 +117,132 @@ test('a stale ownership record is taken over instead of blocking the task foreve
   try {
     const sessionId='task';
     const first=await sessionOwners(dir)(sessionId);
-    await first();
-    const name=createHash('sha256').update(sessionId).digest('hex')+'.json';
-    const file=join(dir,'session-owners',name);
+    await first.release();
+    const file=leasePath(dir,sessionId);
     await writeFile(file, JSON.stringify({pid:process.pid,token:'previous',updatedAt:Date.now()-10*60_000}));
-    const release=await sessionOwners(dir)(sessionId);
+    const ownership=await sessionOwners(dir)(sessionId);
     const record=JSON.parse(await readFile(file,'utf8'));
     assert.notEqual(record.token,'previous');
-    await release();
+    await ownership.release();
     assert.deepEqual(await readdir(join(dir,'session-owners')),[]);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
-test('a new connection from the same Zepi instance replaces its abandoned lease', {timeout:10_000}, async () => {
+test('a live lease from the same Zepi instance cannot be taken over', {timeout:10_000}, async () => {
   const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-app-')));
   const previous=process.env.ZEPI_APP_PID;
   try {
     process.env.ZEPI_APP_PID='424242';
-    const sessionId='task';
-    const release=await sessionOwners(dir)(sessionId);
-    const file=join(dir,'session-owners',createHash('sha256').update(sessionId).digest('hex')+'.json');
-    await writeFile(file, JSON.stringify({pid:process.pid,token:'abandoned',updatedAt:Date.now(),app:424242}));
-    const takeover=await sessionOwners(dir)(sessionId);
-    assert.notEqual(JSON.parse(await readFile(file,'utf8')).token,'abandoned');
-    await takeover();
-    // Another Zepi instance still keeps its live lease.
-    await writeFile(file, JSON.stringify({pid:process.pid,token:'other',updatedAt:Date.now(),app:999}));
-    await assert.rejects(sessionOwners(dir)(sessionId),/already open/);
-    await release();
-    assert.equal(JSON.parse(await readFile(file,'utf8')).token,'other');
+    const ownership=await sessionOwners(dir)('task');
+    const file=leasePath(dir,'task');
+    const current=JSON.parse(await readFile(file,'utf8'));
+    await writeFile(file, JSON.stringify({...current,app:424242}));
+    await assert.rejects(sessionOwners(dir)('task'),/already open/);
+    await ownership.release();
+    const next=await sessionOwners(dir)('task');
+    await next.release();
   } finally {
     if (previous===undefined) delete process.env.ZEPI_APP_PID; else process.env.ZEPI_APP_PID=previous;
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
+test('heartbeat recovers from a read failure and a failed atomic replacement', {timeout:10_000}, async t => {
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-retry-')));
+  let failRead=false, failWrite=false, readsFailed=0, writesFailed=0, writes=0;
+  const claim=sessionOwners(dir,{heartbeatMs:30, staleMs:2000,
+    read:async path=>{
+      if (failRead) {failRead=false; readsFailed++; throw fsError('EIO');}
+      return readFile(path,'utf8');
+    },
+    replace:async (from,to)=>{
+      if (failWrite) {failWrite=false; writesFailed++; throw fsError('EPERM');}
+      await rename(from,to); writes++;
+    },
+  });
+  t.after(async ()=>{await rm(dir,{recursive:true,force:true});});
+  const ownership=await claim('task');
+  try {
+    failRead=failWrite=true;
+    await waitFor(()=>readsFailed===1 && writesFailed===1 && writes>=2);
+    ownership.check();
+    await assert.rejects(sessionOwners(dir)('task'),/already open/);
+  } finally {await ownership.release();}
+});
+
+test('release waits for an in-flight heartbeat and a lost owner cannot remove a successor', {timeout:10_000}, async () => {
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-in-flight-')));
+  const finish=latch();
+  let writes=0;
+  const claim=sessionOwners(dir,{heartbeatMs:30, staleMs:2000, replace:async (from,to)=>{
+    if (++writes===2) await finish.promise;
+    await rename(from,to);
+  }});
+  const owner=await claim('task');
+  try {
+    await waitFor(()=>writes===2);
+    const release=owner.release();
+    finish.resolve();
+    await release;
+    await assert.rejects(readFile(leasePath(dir,'task')), {code:'ENOENT'});
+    const next=await claim('task');
+    const file=leasePath(dir,'task');
+    try {
+      await writeFile(file, JSON.stringify({pid:process.pid,token:'successor',updatedAt:Date.now()}));
+      await waitFor(()=>next.signal.aborted);
+      assert.throws(next.check,/Lost ownership/);
+    } finally {await next.release();}
+    assert.equal(JSON.parse(await readFile(file,'utf8')).token,'successor');
+  } finally {
+    finish.resolve();
+    await owner.release();
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
+test('a stalled lease refresh stops the active turn before allowing another owner', {timeout:15_000}, async () => {
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-timeout-')));
+  await writeFile(join(dir,'settings.json'), JSON.stringify({defaultProvider:'zepi-fixture',defaultModel:'scripted',compaction:{enabled:false}}));
+  const modelStarted=latch(), modelAborted=latch();
+  const fixture=await fixtureModel(dir,[(_context,signal)=>new Promise<never>((_,reject)=>{
+    modelStarted.resolve();
+    signal!.addEventListener('abort',()=>{modelAborted.resolve();reject(signal!.reason);},{once:true});
+  })]);
+  const a=new TransformStream(), b=new TransformStream();
+  const server=await startZepiAgent(dir,join(dir,'sessions'),{readable:a.readable,writable:b.writable},fixture.runtime);
+  const connection=client({name:'owner-timeout-test'}).onNotification(methods.client.session.update,()=>{}).connect({readable:b.readable,writable:a.writable});
+  const resumeRead=latch();
+  let stall=false, blocked=false, ownerId='';
+  (server.agent as any).deps.zepiClaimSession=sessionOwners(dir,{heartbeatMs:50, staleMs:1000, read:async path=>{
+    if (stall) {blocked=true; await resumeRead.promise; throw fsError('EIO');}
+    return readFile(path,'utf8');
+  }});
+  try {
+    await connection.agent.request(methods.agent.initialize,{protocolVersion:1,clientCapabilities:{}});
+    const task=await connection.agent.request(methods.agent.session.new,{cwd:dir,mcpServers:[]});
+    ownerId=task.sessionId;
+    const prompt={sessionId:ownerId,prompt:[{type:'text' as const,text:'Stop me'}]};
+    const turn=assert.rejects(connection.agent.request(methods.agent.session.prompt,prompt),/Lost ownership/);
+    await modelStarted.promise;
+    stall=true;
+    await waitFor(()=>blocked);
+    await turn;
+    await modelAborted.promise;
+    await assert.rejects(connection.agent.request(methods.agent.session.prompt,prompt));
+    assert.equal(fixture.requests(),1);
+    stall=false;
+    resumeRead.resolve();
+    await waitFor(()=>!existsSync(leasePath(dir,ownerId)));
+    const next=await sessionOwners(dir)(ownerId);
+    await next.release();
+    await connection.agent.request(methods.agent.session.load,{sessionId:ownerId,cwd:dir,mcpServers:[]});
+    await connection.agent.request(methods.agent.session.close,{sessionId:ownerId});
+  } finally {
+    stall=false;
+    resumeRead.resolve();
+    await server.agent.dispose();
+    connection.close();
+    server.connection.close();
     await rm(dir,{recursive:true,force:true});
   }
 });

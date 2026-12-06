@@ -497,7 +497,8 @@ pub fn t_el(s: &str) -> String {
 /// The runs and the properties are independent: `<phoneticPr>` is a valid child of `<si>` on its
 /// own (§18.4.8's `CT_SharedStringItem` allows it without any `rPh`), so a string whose runs were
 /// all dropped still keeps its settings.
-pub fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
+#[cfg(test)]
+fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
     si_body_full(text, phonetic, None)
 }
 

@@ -52,3 +52,4 @@ cargo build --target-dir "%CARGO_TARGET_DIR%" -p zed --bin zepi --profile %PROFI
 if errorlevel 1 exit /b 1
 echo|set /p="%REPO%"> "%CARGO_TARGET_DIR%\%PROFILE%\zepi-root.txt"
 echo BUILD_OK binary=%CARGO_TARGET_DIR%\%PROFILE%\zepi.exe
+exit /b 0

@@ -3,8 +3,9 @@ import {DefaultPackageManager, SettingsManager, parseFrontmatter, FileSettingsSt
 import {validateMcp, credentials, usesOAuth} from '../mcp/config.mjs';
 import {readMcpStatus, mcpRevision} from '../mcp/status.mjs';
 export {validateMcp, configuredMcp} from '../mcp/config.mjs';
-import { mkdir, readFile, writeFile, rm, readdir } from "node:fs/promises";
-import { renameWithRetry } from "../fs/rename.mjs";
+import { mkdir, readFile, rm, readdir } from "node:fs/promises";
+import { writeJsonAtomically as atomic } from "../fs/atomic-json.mjs";
+import { withMcpConfigLock } from "../mcp/config-lock.mjs";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -16,12 +17,6 @@ const LEASE_RENEWAL_MS = 15 * 60 * 1000;
 const readJson = async (path, fallback) => {
   try { return JSON.parse(await readFile(path, "utf8")); }
   catch (error) { if (error.code === "ENOENT") return fallback; throw new Error(`Invalid ${basename(path)}. It was not changed.`); }
-};
-const atomic = async (path, data) => {
-  await mkdir(dirname(path), {recursive: true, mode: 0o700});
-  const temp = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try { await writeFile(temp, JSON.stringify(data, null, 2) + "\n", {mode: 0o600}); await renameWithRetry(temp, path); }
-  finally { await rm(temp, {force: true}); }
 };
 // An inspection deletes a lease older than its TTL, and with it the MCP status bound to that
 // id, so a runtime that outlives the TTL rewrites the lease keeping the same id.
@@ -171,7 +166,7 @@ export function createExtensionCenter(directory = piDirectory(root), fetcher = f
       const value = validateMcp(await readJson(join(directory, "mcp.json"), {mcpServers: {}}));
       return {text: JSON.stringify(value, null, 2), revision: revisionOf(value)};
     }
-    return locked(async () => {
+    const mutate = async () => {
       if (["install", "update", "remove"].includes(operation)) {
         let source = request.source;
         if (typeof source !== "string" || source.length > 4096) throw new Error("Choose a package source.");
@@ -335,7 +330,9 @@ export function createExtensionCenter(directory = piDirectory(root), fetcher = f
         await atomic(join(directory, "mcp.json"), {...current, mcpServers: {...part.mcpServers, ...current.mcpServers}});
       } else throw new Error("Unsupported extension operation.");
       return status();
-    });
+    };
+    return typeof operation === "string" && operation.startsWith("mcp-")
+      ? withMcpConfigLock(join(directory, "mcp.json"), mutate) : locked(mutate);
   }
   return {execute, async acquireRuntime() {
     return locked(async () => {

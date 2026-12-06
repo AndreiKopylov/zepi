@@ -11,7 +11,6 @@ use editor::Editor;
 #[allow(unused_imports)]
 use gpui::{
     App, AppContext, Context, Entity, EntityId, FocusHandle, Focusable, Hsla,
-    WindowTextSystem,
     InteractiveElement, IntoElement, MouseDownEvent, MouseButton, ParentElement, Point,
     KeyDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString, Styled,
     Task, Window, actions, div, px,
@@ -39,6 +38,7 @@ use workspace::{
     register_serializable_item,
 };
 
+use crate::office_file::{WorkbookStamp, read_stamped, save_workbook_atomic};
 use crate::sheet_formula::{fill_missing_formulas, recalculate_cells, recalculate_changes, recalculate_row_visibility};
 use crate::slides_viewer::{office_knob, office_knob_f, office_thumb_color};
 
@@ -90,44 +90,6 @@ const ZOOM_MAX: f32 = 4.0;
 const SHEET_CLIPBOARD_METADATA: &str = "zepi.sheet.cells/2";
 const MAX_SHEET_CLIPBOARD_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
-type WorkbookStamp = (u64, u64);
-
-fn save_workbook_atomic(
-    abs: &Path,
-    bytes: &[u8],
-    expected: WorkbookStamp,
-) -> anyhow::Result<WorkbookStamp> {
-    let name = abs.file_name().unwrap_or_default().to_string_lossy();
-    let temp = abs.with_file_name(format!("~${name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    #[cfg(windows)]
-    set_hidden(&temp, true);
-    let written = file.write_all(bytes);
-    drop(file);
-    let result = (|| {
-        written?;
-        // The temporary file's stamp describes our bytes even if another writer replaces them immediately.
-        #[cfg(windows)]
-        set_hidden(&temp, false);
-        let stamp = crate::disk_stamp(&temp)
-            .ok_or_else(|| anyhow::anyhow!("Cannot identify the saved workbook."))?;
-        if crate::disk_stamp(abs) != Some(expected) {
-            anyhow::bail!("The workbook changed or disappeared on disk. Use Save a Copy to keep your edits.");
-        }
-        if let Err(error) = std::fs::rename(&temp, abs) {
-            if matches!(error.raw_os_error(), Some(5 | 32)) {
-                anyhow::bail!("The file is in use by another process. Close it and retry, or use Save a Copy: {error}");
-            }
-            return Err(error.into());
-        }
-        Ok(stamp)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
-}
-
 fn write_workbook_copy(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     if let Err(error) = file.write_all(bytes) {
@@ -162,60 +124,24 @@ struct LoadedWorkbook {
     calc: Calc,
 }
 
+fn sheet_font_scale() -> f32 {
+    office_knob_f("sheet.fontScale", 4.0 / 3.0) as f32
+}
+
 fn load_workbook(path: &Path) -> anyhow::Result<LoadedWorkbook> {
-    let stamp = crate::disk_stamp(path);
-    let bytes = std::fs::read(path)?;
-    let stamp = stamp.filter(|stamp| crate::disk_stamp(path) == Some(*stamp))
-        .ok_or_else(|| anyhow::anyhow!("The workbook changed while it was being read."))?;
+    let (bytes, disk) = read_stamped(path)?;
+    let stamp = WorkbookStamp::new(disk, &bytes);
     let (mut wb, report) = read_xlsx(&bytes)?;
     fill_missing_formulas(&mut wb);
     let mut calc = Calc::new();
     calc.rebuild(&wb);
-    SheetView::autofit_display_rows(&mut wb, office_knob_f("sheet.fontScale", 1.25) as f32);
+    SheetView::autofit_display_rows(&mut wb, sheet_font_scale());
     Ok(LoadedWorkbook { wb, stamp, report, calc })
-}
-
-#[cfg(windows)]
-fn set_hidden(path: &std::path::Path, hidden: bool) {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{
-        SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-    };
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    // best-effort: visibility of the short-lived temp is cosmetic
-    unsafe {
-        let _ = SetFileAttributesW(
-            windows::core::PCWSTR::from_raw(wide.as_ptr()),
-            if hidden { FILE_ATTRIBUTE_HIDDEN } else { FILE_ATTRIBUTE_NORMAL },
-        );
-    }
 }
 
 pub fn init(cx: &mut App) {
     register_project_item::<SheetView>(cx);
     register_serializable_item::<SheetView>(cx);
-}
-
-const NLCH: char = '\n';
-
-/// Exact pixel width of a single line of text in the given font.
-fn shape_width(ts: &WindowTextSystem, text: &str, font: &gpui::Font, size: Pixels) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let run = gpui::TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    f32::from(
-        ts.shape_line(SharedString::from(text), size, &[run], None)
-            .width(),
-    )
 }
 
 fn splice_runs(runs: &mut Vec<RichRun>, old: &str, new: &str) {
@@ -241,23 +167,6 @@ fn splice_runs(runs: &mut Vec<RichRun>, old: &str, new: &str) {
     }
     if let Some(c) = cur { if !buf.is_empty() { out.push(RichRun { text: buf, ..c }); } }
     *runs = out;
-}
-
-fn edit_font(name: &str, bold: bool, italic: bool) -> gpui::Font {
-    gpui::Font {
-        family: SharedString::from(name.to_string()),
-        weight: if bold {
-            gpui::FontWeight::BOLD
-        } else {
-            gpui::FontWeight::default()
-        },
-        style: if italic {
-            gpui::FontStyle::Italic
-        } else {
-            gpui::FontStyle::default()
-        },
-        ..Default::default()
-    }
 }
 
 /// 0-based column index to spreadsheet letters (A, B, ..., AA, ...).
@@ -805,8 +714,6 @@ pub struct SheetView {
     watch_task: Option<Task<()>>,
     saving: bool,
     edit_rect_cache: Option<(f32, f32, f32, f32)>,
-    edit_font_px: f32,
-    edit_font_cur: gpui::Font,
     caret_on: bool,
     edit_drag: bool,
     edit_layout: Vec<(f32, f32, Vec<(usize, usize, f32, f32, Vec<f32>)>)>,
@@ -863,8 +770,6 @@ impl SheetView {
             watch_task: None,
             saving: false,
             edit_rect_cache: None,
-            edit_font_px: 12.0,
-            edit_font_cur: gpui::Font::default(),
             caret_on: true,
             edit_drag: false,
             edit_layout: Vec::new(),
@@ -918,7 +823,7 @@ impl SheetView {
             return;
         }
         let Some(stamp) = crate::disk_stamp(&item.abs_path) else { return };
-        if item.loaded_stamp == Some(stamp) {
+        if item.loaded_stamp.is_some_and(|loaded| loaded.disk == stamp) {
             return;
         }
         let abs = item.abs_path.clone();
@@ -946,7 +851,7 @@ impl SheetView {
                     return;
                 }
                 match imported {
-                    Ok(loaded) if crate::disk_stamp(&abs) == Some(loaded.stamp) => {
+                    Ok(loaded) if crate::disk_stamp(&abs) == Some(loaded.stamp.disk) => {
                         this.install_reload(loaded, cx);
                     }
                     Ok(_) => this.schedule_reload(cx),
@@ -1245,47 +1150,6 @@ impl SheetView {
         Some((left, top, width, height))
     }
 
-    /// Caret bar position inside the edit overlay, measured by text shaping.
-    fn edit_lines(&self, inner_w: f32, window: &Window) -> Vec<String> {
-        let ts = window.text_system();
-        let font = &self.edit_font_cur;
-        let size = px(self.edit_font_px.max(6.0));
-        let mut out = Vec::new();
-        for para in self.edit_buffer.split('\n') {
-            let mut cur = String::new();
-            let mut curw = 0.0f32;
-            for word in para.split_inclusive(' ') {
-                let w = shape_width(ts, word, font, size);
-                if curw + w > inner_w && !cur.is_empty() { out.push(cur.clone()); cur.clear(); curw = 0.0; }
-                cur.push_str(word);
-                curw += w;
-            }
-            out.push(cur);
-        }
-        out
-    }
-
-    fn caret_pos(&self, left: f32, top: f32, width: f32, font_size: f32, window: &Window) -> (f32, f32) {
-        let ts = window.text_system();
-        let font = &self.edit_font_cur;
-        let size = px(font_size);
-        let inner_w = (width - 6.0).max(10.0);
-        let line_h = font_size * 1.25;
-        let lines = self.edit_lines(inner_w, window);
-        let mut pos = 0usize;
-        for (idx, line) in lines.iter().enumerate() {
-            let lc = line.chars().count();
-            if self.edit_caret <= pos + lc {
-                let prefix: String = self.edit_buffer.chars().skip(pos).take(self.edit_caret - pos).collect();
-                let w = shape_width(ts, &prefix, font, size);
-                return (left + 3.0 + w, top + 1.0 + idx as f32 * line_h);
-            }
-            pos += lc;
-            if self.edit_buffer.chars().nth(pos) == Some('\n') { pos += 1; }
-        }
-        (left + 3.0, top + 1.0 + lines.len().saturating_sub(1) as f32 * line_h)
-    }
-
     /// Map a click inside the edit overlay to a caret offset using the same wrapped layout as the render.
     fn click_caret(&self, x: f32, y: f32) -> usize {
         let n = self.edit_buffer.chars().count();
@@ -1504,18 +1368,6 @@ impl SheetView {
         self.edit_caret = self.edit_buffer.chars().count();
         self.edit_sel_anchor = None;
         self.caret_on = true;
-        if let Some((_, _, _, _)) = self.edit_cell_rect(cx) {
-            let item = self.item.read(cx);
-            if let Some(wb) = item.wb.as_ref() {
-                if let Some(sheet) = wb.sheets.get(self.sheet) {
-                    let st = wb
-                        .styles
-                        .get(sheet.style_id(CellRef::new(self.edit_row, self.edit_col)));
-                    self.edit_font_px = (st.font.size * 4.0 / 3.0 * self.zoom).clamp(8.0, 40.0);
-                    self.edit_font_cur = edit_font(&st.font.name, st.font.bold, st.font.italic);
-                }
-            }
-        }
         self.edit_runs = {
             let item = self.item.read(cx);
             let mut found = None;
@@ -2074,7 +1926,7 @@ impl Item for SheetView {
                 anyhow::ensure!(
                     !this.saving && !this.editing && this.resize.is_none()
                         && this.item.read(cx).revision.current == revision
-                        && crate::disk_stamp(&abs) == Some(loaded.stamp),
+                        && crate::disk_stamp(&abs) == Some(loaded.stamp.disk),
                     "The workbook changed while it was being reloaded."
                 );
                 this.install_reload(loaded, cx);
@@ -2651,9 +2503,9 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("book.xlsx");
         std::fs::write(&path, b"old").unwrap();
-        let original = crate::disk_stamp(&path).unwrap();
+        let original = WorkbookStamp::new(crate::disk_stamp(&path).unwrap(), b"old");
         let saved = save_workbook_atomic(&path, b"new", original).unwrap();
-        assert_eq!(crate::disk_stamp(&path), Some(saved));
+        assert_eq!(crate::disk_stamp(&path), Some(saved.disk));
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
 
         std::fs::write(&path, b"external edits").unwrap();
@@ -2671,7 +2523,8 @@ mod tests {
         assert!(!path.exists());
         let target = dir.join("locked");
         std::fs::create_dir(&target).unwrap();
-        assert!(save_workbook_atomic(&target, b"new", crate::disk_stamp(&target).unwrap()).is_err());
+        let invalid = WorkbookStamp::new(crate::disk_stamp(&target).unwrap(), b"");
+        assert!(save_workbook_atomic(&target, b"new", invalid).is_err());
         assert!(!std::fs::read_dir(&dir).unwrap().any(|entry| {
             entry.unwrap().file_name().to_string_lossy().starts_with("~$")
         }));

@@ -66,16 +66,24 @@ State lives in `%LOCALAPPDATA%\Zepi\{zed,pi}`; viewer images and renders go to
 
 ## Building from source
 
-Short version (details in [`docs/BUILD.md`](docs/BUILD.md)):
+Install the [Windows build prerequisites](docs/BUILD.md#prerequisites), then run from the repository root:
 
 ```powershell
 npm ci
-python scripts\native.py prepare   # Zed tarball pinned by native/zed.json + the Zepi overlay
-win-build.cmd                      # cargo build -p zed --bin zepi --profile release-fast
-python scripts\win-run.py          # run the freshly built exe
+npm ci --prefix packages/acp --ignore-scripts
+npm ci --prefix packages/runtime
+python scripts\native.py fetch
 ```
 
-You need MSVC v143 + Windows SDK, Rust 1.100.0, Node >= 22, Python 3.10+, cmake and nasm.
+Before building, set up the Windows WebRTC libraries and the `stdalign.h` shim as described in
+[`docs/BUILD.md`](docs/BUILD.md#first-build). Then build and run:
+
+```powershell
+python scripts\native.py prepare
+.\win-build.cmd
+.\scripts\build-agent.cmd
+python scripts\win-run.py
+```
 
 ## Settings
 

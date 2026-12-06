@@ -66,16 +66,24 @@ native/                  внешний вид, дефолты pi, скиллы
 
 ## Сборка из исходников
 
-Кратко (подробности — в [`docs/BUILD.md`](docs/BUILD.md)):
+Установите [зависимости для сборки на Windows](docs/BUILD.md#prerequisites) и выполните из корня репозитория:
 
 ```powershell
 npm ci
-python scripts\native.py prepare   # тарбол Zed по пину native/zed.json + оверлей Zepi
-win-build.cmd                      # cargo build -p zed --bin zepi --profile release-fast
-python scripts\win-run.py          # запуск собранного exe
+npm ci --prefix packages/acp --ignore-scripts
+npm ci --prefix packages/runtime
+python scripts\native.py fetch
 ```
 
-Нужны MSVC v143 + Windows SDK, Rust 1.100.0, Node >= 22, Python 3.10+, cmake и nasm.
+Перед сборкой подготовьте библиотеки WebRTC для Windows и заголовок `stdalign.h` по инструкции
+в [`docs/BUILD.md`](docs/BUILD.md#first-build). Затем соберите и запустите Zepi:
+
+```powershell
+python scripts\native.py prepare
+.\win-build.cmd
+.\scripts\build-agent.cmd
+python scripts\win-run.py
+```
 
 ## Настройки
 

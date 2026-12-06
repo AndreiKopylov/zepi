@@ -68,7 +68,7 @@ python scripts\win-run.py
   for those changes alone. `win-run.py` also builds the JavaScript ACP entry for development and
   starts Zepi with the prepared Zed tree as its working directory (log: `.local\run.log`). If you
   override the Cargo target directory, note that the launcher uses `ZEPI_BUILD_DIR` and the agent
-  script still writes to the default directory.
+  script accepts the output directory as its first argument.
 
 ## Runtime and dev bundles
 
@@ -113,8 +113,9 @@ much space stale build artifacts occupy before you decide whether to remove them
 
 ## Packaging
 
-`scripts\build-installer.ps1` stages a Windows bundle from the repository, the built editor and
-agent, and `.local\payload\python`. It reads the version from `PRODUCT_VERSION` and prefers the
-`release-installer` build (`win-build.cmd installer`), falling back to `release-fast`. Use the
-`stable` channel for a release so the executable's AppUserModelID matches the shortcuts. Inno
-Setup produces `dist\zepi-<version>-setup.exe`; `-Zip` builds a portable archive instead.
+`scripts\build-installer.ps1` prepares the native overlay, builds the stable `release-installer`
+editor and agent from the same checkout, and stages them with `.local\payload\python`. It reads
+`PRODUCT_VERSION` from the checkout and does not reuse development binaries or saved staging.
+Run it without editing the checkout during the build. By default it produces both
+`dist\zepi-<version>-setup.exe` (Inno Setup) and `dist\zepi-<version>-portable.zip` from the same
+staging tree. Use `-Zip` for just the portable archive or `-KeepStaging` to inspect the bundle.

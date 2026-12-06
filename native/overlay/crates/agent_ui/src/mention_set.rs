@@ -12,11 +12,13 @@ use editor::{
 };
 use fs::Fs;
 use futures::{AsyncReadExt as _, FutureExt as _, future::Shared};
+#[cfg(test)]
+use gpui::ClipboardEntry;
 use gpui::{
-    AppContext, ClipboardEntry, Context, Entity, EntityId, Image, ImageFormat, Img,
-    SharedString, Task, WeakEntity,
+    AppContext, Context, Entity, EntityId, Image, ImageFormat, Img, SharedString, Task, WeakEntity,
 };
 use http_client::{AsyncBody, HttpClientWithUrl};
+#[cfg(test)]
 use itertools::Either;
 use language::Buffer;
 use language_model::{LanguageModelImage, LanguageModelImageExt};
@@ -1201,6 +1203,7 @@ pub(crate) fn load_external_image_from_path(
     Some((Image::from_bytes(format, content), name))
 }
 
+#[cfg(test)]
 pub(crate) fn paste_images_as_context(
     editor: Entity<Editor>,
     mention_set: Entity<MentionSet>,

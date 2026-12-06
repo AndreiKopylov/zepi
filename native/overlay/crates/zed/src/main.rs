@@ -342,9 +342,6 @@ fn main() {
         files_not_created_on_launch(file_errors);
         return;
     }
-    // Slide and page images from the viewers: drop anything older than a week.
-    office_cli::purge_temp(&office_cli::state_root().join("temp"));
-
     zlog::init();
 
     if stdout_is_a_pty() {
