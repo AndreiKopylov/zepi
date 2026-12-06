@@ -479,6 +479,7 @@ fn parse_cat_numbered_line(line: &str) -> Option<(u32, &str)> {
     Some((number.parse().ok()?, text))
 }
 
+#[cfg(test)]
 #[derive(IntoElement)]
 struct CatNumberedCodeBlock {
     markdown: Entity<Markdown>,
@@ -487,6 +488,7 @@ struct CatNumberedCodeBlock {
     copy_button_id: String,
 }
 
+#[cfg(test)]
 impl RenderOnce for CatNumberedCodeBlock {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         self.markdown
@@ -797,6 +799,8 @@ impl PermissionSelection {
 }
 
 
+mod zepi_chat_bookmarks;
+mod zepi_chat_navigation;
 #[cfg(all(windows, feature = "audio"))]
 mod zepi_voice;
 
@@ -900,6 +904,8 @@ pub struct ThreadView {
     dismissed_skill_loading_issues: HashSet<SkillLoadingIssue>,
     pub(crate) thread_search_bar: Option<Entity<super::thread_search_bar::ThreadSearchBar>>,
     pub(crate) thread_search_visible: bool,
+    chat_navigation: zepi_chat_navigation::ChatNavigation,
+    chat_bookmarks: zepi_chat_bookmarks::ChatBookmarks,
 }
 impl Focusable for ThreadView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -1137,6 +1143,10 @@ impl ThreadView {
 
         if thread.read(cx).connection().agent_id().as_ref() == "zepi-pi" {
             session_capabilities.write().zepi_thread = Some(thread.downgrade());
+            if parent_session_id.is_none() {
+                let view = cx.weak_entity();
+                entry_view_state.update(cx, |state, _| state.bookmark_view = Some(view));
+            }
         }
 
         subscriptions.push(cx.observe(&thread, |this, _, cx| {
@@ -1365,6 +1375,13 @@ impl ThreadView {
             }
         }
 
+        if agent_id.as_ref() == "zepi-pi" && parent_session_id.is_none() {
+            use zepi_chat_navigation::ChatMinimapHidden;
+
+            ChatMinimapHidden::init(cx);
+            subscriptions.push(cx.observe_global::<ChatMinimapHidden>(|_, cx| cx.notify()));
+        }
+
         #[cfg(all(windows, feature = "audio"))]
         if agent_id.as_ref() == "zepi-pi" {
             use audio::zepi_voice::Availability;
@@ -1507,6 +1524,8 @@ impl ThreadView {
             dismissed_skill_loading_issues: HashSet::default(),
             thread_search_bar: None,
             thread_search_visible: false,
+            chat_navigation: Default::default(),
+            chat_bookmarks: Default::default(),
         };
 
         this.zepi_restore_queue(window, cx);
@@ -1528,6 +1547,8 @@ impl ThreadView {
                 cx.defer(move |cx| {
                     let scroll_top = list_state.logical_scroll_top();
                     let _ = thread_view.update(cx, |this, cx| {
+                        this.chat_navigation.clear_pin();
+                        this.chat_bookmarks.clear_pin();
                         if let Some(thread) = this.as_native_thread(cx) {
                             thread.update(cx, |thread, _cx| {
                                 thread.set_ui_scroll_position(Some(scroll_top));
@@ -1824,7 +1845,11 @@ impl ThreadView {
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::SlashAutocompleteOpened) => {
             }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::LocalCommandInvoked(_)) => {}
-            ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Edited) => {}
+            ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::Edited) => {
+                if self.supports_chat_navigation() {
+                    cx.notify();
+                }
+            }
             ViewEvent::MessageEditorEvent(_editor, MessageEditorEvent::InputAttempted { .. }) => {}
             ViewEvent::OpenDiffLocation {
                 path,
@@ -2620,6 +2645,10 @@ impl ThreadView {
             return;
         }
 
+        if self.try_pi_thread_copy_command(window, cx) {
+            return;
+        }
+
         if is_generating {
             cx.emit(AcpThreadViewEvent::Interacted);
             self.queue_message(message_editor, window, cx);
@@ -2678,6 +2707,52 @@ impl ThreadView {
 
         cx.emit(AcpThreadViewEvent::Interacted);
         self.send_impl(message_editor, window, cx)
+    }
+
+    fn try_pi_thread_copy_command(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.agent_id.as_ref() != "zepi-pi" {
+            return false;
+        }
+        let editor = self.message_editor.read(cx);
+        let text = editor.text(cx);
+        let text = text.trim();
+        let (command, argument) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
+        if !matches!(command, "/clone" | "/fork") {
+            return false;
+        }
+        let argument = argument.trim();
+        let thread = self.thread.read(cx);
+        let error = if !matches!(editor.draft_content_blocks_snapshot(cx).as_slice(), [acp_v2::ContentBlock::Text(block)] if block.text.trim() == text) {
+            Some("Thread copy commands do not accept attachments")
+        } else if command == "/clone" && !argument.is_empty() {
+            Some("Usage: /clone (no arguments)")
+        } else if thread.status() != ThreadStatus::Idle {
+            Some("Wait for the current run to finish before copying the thread")
+        } else if thread.is_draft_thread() || thread.parent_session_id().is_some() {
+            Some("Only saved pi threads can be copied")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            AgentPanel::show_deferred_toast(&self.workspace, error, cx);
+            return true;
+        }
+        let Some((work_dirs, panel)) = thread.work_dirs().cloned().zip(
+            self.workspace.upgrade().and_then(|workspace| workspace.read(cx).panel::<AgentPanel>(cx)),
+        ) else {
+            AgentPanel::show_deferred_toast(&self.workspace, "Thread workspace is unavailable", cx);
+            return true;
+        };
+        let session_id = thread.session_id().clone();
+        let pick_message = command == "/fork" && argument.is_empty();
+        let message_id = (!argument.is_empty()).then(|| argument.to_owned());
+        self.message_editor.update(cx, |editor, cx| editor.clear(window, cx));
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.zepi_copy_thread(session_id, work_dirs, message_id, pick_message, window, cx);
+            });
+        });
+        true
     }
 
     /// Sends a bare `/command` turn and queues everything the user typed after
@@ -5731,7 +5806,12 @@ impl ThreadView {
         let id = format!("context-compaction-{entry_ix}");
         let header_label = match &compaction.status {
             acp_thread::ContextCompactionStatus::InProgress => "Compacting Context…",
-            acp_thread::ContextCompactionStatus::Completed => "Context Compacted",
+            acp_thread::ContextCompactionStatus::Completed => compaction
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("zepiCompactionTitle"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Context Compacted"),
             acp_thread::ContextCompactionStatus::Failed => "Compaction Failed",
             acp_thread::ContextCompactionStatus::Canceled => "Compaction Canceled",
             acp_thread::ContextCompactionStatus::Other(_) => "Context Compaction",
@@ -5746,7 +5826,7 @@ impl ThreadView {
             .w_full()
             .child(Divider::horizontal())
             .child(
-                Button::new(id, header_label)
+                Button::new(id, header_label.to_owned())
                     .label_size(LabelSize::Small)
                     .loading(is_compacting)
                     .disabled(!has_details)
@@ -8245,9 +8325,10 @@ impl ThreadView {
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
+                let prompt_marks = this.render_prompt_bookmarks(index, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
-                    let rendered = this.render_entry(index, entries.len(), entry, window, cx);
+                    let rendered = this.render_entry(index, entries.len(), entry, prompt_marks, window, cx);
                     centered_container(rendered.into_any_element()).into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
@@ -8311,6 +8392,7 @@ impl ThreadView {
         entry_ix: usize,
         total_entries: usize,
         entry: &AgentThreadEntry,
+        prompt_marks: Option<AnyElement>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -8417,8 +8499,16 @@ impl ThreadView {
                                             .bg(cx.theme().colors().panel_background)
                                             .border_color(cx.theme().colors().panel_background)
                                     })
+                                    .when(
+                                        self.chat_navigation.highlights(
+                                            entry_ix,
+                                            message.content.source_version(),
+                                        ),
+                                        |this| this.border_color(focus_border),
+                                    )
                                     .text_xs()
                                     .child(editor.clone().into_any_element())
+                                    .children(prompt_marks)
                             )
                             .when(editor_focus, |this| {
                                 let base_container = h_flex()
@@ -9926,6 +10016,9 @@ impl ThreadView {
                 ContextMenu::build(window, cx, move |menu, _, cx| {
                     let this = entity.read(cx);
                     let is_at_top = this.list_state.logical_scroll_top().item_ix == 0;
+                    let menu = menu.when_some(markdown.as_ref(), |menu, markdown| {
+                        this.chat_bookmark_menu(menu, entry_ix, markdown, entity.downgrade(), cx)
+                    });
                     let markdown = markdown.as_ref().map(|markdown| markdown.read(cx));
                     let context_menu_link =
                         markdown.and_then(|markdown| markdown.context_menu_link().cloned());
@@ -13062,12 +13155,13 @@ impl ThreadView {
                     cx,
                 )
             } else {
-                self.render_markdown(
+                let rendered = self.render_markdown(
                     markdown.clone(),
                     crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx),
                     cx,
-                )
-                .into_any()
+                );
+                self.with_chat_bookmark_highlights(rendered, entry_ix, markdown, cx)
+                    .into_any()
             }
         } else if let Some((resource, _)) = content.embedded_resource() {
             if tool_call.is_some() {
@@ -15224,11 +15318,18 @@ impl Render for ThreadView {
             })
             .map(|this| {
                 if has_messages {
+                    self.refresh_chat_bookmarks(cx);
+                    let minimap = self.render_chat_minimap(cx);
+                    let list = self.render_entries(cx).when(minimap.is_some(), |list| {
+                        list.pr(zepi_chat_navigation::MINIMAP_INSET)
+                    });
                     this.flex_1()
                         .min_h_0()
+                        .relative()
                         .when(workspace::zepi_mode(), |this| this.min_h(px(160.)))
-                        .child(self.render_entries(cx))
+                        .child(list)
                         .vertical_scrollbar_for(&list_state, window, cx)
+                        .children(minimap)
                         .into_any()
                 } else if std::env::var_os("ZEPI_ROOT").is_some() {
                     this.flex_1()

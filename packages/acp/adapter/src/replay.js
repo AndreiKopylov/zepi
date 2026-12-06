@@ -85,7 +85,21 @@ function replayMessage(message) {
             return [];
     }
 }
-export function replayEntry(entry) {
+export function commandOutputUpdate(entryId, { command, output, status }, supportsCompaction) {
+    // Keep saved command results readable without migrating journals.
+    if (supportsCompaction && status === "completed" && /^\/compact(?:\s|$)/.test(command)) {
+        const header = /^(Context compacted: [^\r\n]+ estimated tokens\.)\n\n/.exec(output);
+        if (header) {
+            return {
+                sessionUpdate: "compaction_update", compactionId: entryId, status: "completed",
+                _meta: { zepiCompactionTitle: header[1] },
+                summary: [{ type: "text", text: output.slice(header[0].length) }],
+            };
+        }
+    }
+    return { sessionUpdate: "agent_message_chunk", content: { type: "text", text: output } };
+}
+export function replayEntry(entry, supportsCompaction = false) {
     switch (entry.type) {
         case "message":
             return replayMessage(entry.message).map(update => ["user_message_chunk", "agent_message_chunk", "agent_thought_chunk"].includes(update.sessionUpdate) ? {...update, messageId: entry.id} : update);
@@ -136,7 +150,7 @@ export function replayEntry(entry) {
             if (entry.customType === "zepi.command.v1" && typeof entry.data?.command === "string" && typeof entry.data?.output === "string") {
                 return [
                     { sessionUpdate: "user_message_chunk", content: { type: "text", text: entry.data.command } },
-                    { sessionUpdate: "agent_message_chunk", content: { type: "text", text: entry.data.output } },
+                    commandOutputUpdate(entry.id, entry.data, supportsCompaction),
                 ];
             }
             return [];

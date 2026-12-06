@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet}, io::{BufRead, BufReader, Write}, process::{ChildStdin, Stdio}, sync::mpsc, time::Duration};
+use std::{collections::HashSet, io::{BufRead, BufReader, Write}, process::{ChildStdin, Stdio}, sync::mpsc, time::Duration};
 
 use editor::Editor;
 use gpui::{Context, Entity, IntoElement, MouseButton, Render, Window};
@@ -290,8 +290,6 @@ impl PiSettingsView {
         self.data.as_ref().and_then(|data| data["providers"].as_array()).map(Vec::as_slice).unwrap_or_default()
     }
 
-    fn model_key(&self) -> String { format!("{}/{}", self.provider, self.model) }
-
     fn proxy_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let configured = self.data.as_ref().is_some_and(|data| data["httpProxy"]["configured"] == true);
         v_flex().gap_3().pt_4().border_t_1().border_color(cx.theme().colors().border_variant)
@@ -570,7 +568,7 @@ impl Render for PiSettingsView {
             .child(match self.section {
                 sections::MODELS => self.models_page(window, cx),
                 sections::TOOLS => self.tools_page(cx),
-                sections::MCP => self.mcp_page(window, cx),
+                sections::MCP => self.mcp_page(cx),
                 sections::SKILLS => self.skills_page(window, cx),
                 _ => self.general_page(window, cx),
             }))
@@ -692,7 +690,7 @@ impl PiSettingsView {
             .child(field("Default Model", self.selector("pi-default-model", default_label, choices, window, cx)))
             .child(field("Thinking Level", self.selector("pi-thinking", self.thinking.clone(), levels, window, cx)))
             .child(self.providers_section(window, cx))
-            .child(self.enabled_section(window, cx))
+            .child(self.enabled_section(cx))
             .child(v_flex().gap_2().pt_4().border_t_1().border_color(cx.theme().colors().border_variant)
                 .child(Label::new("Provider catalogs"))
                 .child(Label::new("Model edits, connections and the enabled list are picked up by open tasks automatically. Only models that a provider added upstream need a network check.").size(LabelSize::XSmall).color(Color::Muted))
@@ -892,7 +890,7 @@ impl PiSettingsView {
                 action_group = action_group.child(div().w(px(24.)).flex_none());
             }
             action_group = action_group.children(actions);
-            let mut row = h_flex().min_w_0().gap_2().items_center()
+            let row = h_flex().min_w_0().gap_2().items_center()
                 .child(Label::new(provider["name"].as_str().unwrap_or(&id).to_owned()))
                 .child(Label::new(if custom { "Custom" } else { "Built-in" }).size(LabelSize::XSmall).color(Color::Muted))
                 .child(Label::new(format!("{count} models")).size(LabelSize::XSmall).color(Color::Muted))
@@ -958,7 +956,7 @@ impl PiSettingsView {
             Some(id) => format!("Edit {id}"),
             None => "New connection".to_owned(),
         };
-        let hint = |text: &'static str, cx: &App| Label::new(text).size(LabelSize::XSmall).color(Color::Muted).into_any_element();
+        let hint = |text: &'static str| Label::new(text).size(LabelSize::XSmall).color(Color::Muted).into_any_element();
         let mut card = v_flex().gap_4().p_4().rounded_md().border_1().border_color(cx.theme().colors().border)
             .child(v_flex().gap_1()
                 .child(Label::new(title))
@@ -966,20 +964,20 @@ impl PiSettingsView {
             .child(v_flex().gap_3()
                 .child(v_flex().gap_1()
                     .child(field("Provider ID", if let Some(id) = &self.custom_editing { Label::new(id.clone()).into_any_element() } else { text_field(self.custom_provider.clone(), cx) }))
-                    .child(hint("Letters, numbers, dots, hyphens and underscores. Models are grouped under this name.", cx)))
+                    .child(hint("Letters, numbers, dots, hyphens and underscores. Models are grouped under this name.")))
                 .child(v_flex().gap_1()
                     .child(field("Base URL", text_field(self.custom_url.clone(), cx)))
-                    .child(hint("Example: https://api.example.com/v1", cx)))
+                    .child(hint("Example: https://api.example.com/v1")))
                 .child(field("Protocol", self.selector("pi-custom-api", match self.custom_api.as_str() {
                     "openai-responses" => "OpenAI Responses", "anthropic-messages" => "Anthropic Messages", _ => "OpenAI Chat Completions",
                 }.to_owned(), vec![("openai-completions".into(), "OpenAI Chat Completions".into()),
                     ("openai-responses".into(), "OpenAI Responses".into()), ("anthropic-messages".into(), "Anthropic Messages".into())], window, cx)))
                 .child(v_flex().gap_1()
                     .child(field("Model IDs", text_field(self.custom_model.clone(), cx)))
-                    .child(hint("One ID per line or separated by commas. Fetch the list from the endpoint to pick them.", cx)))
+                    .child(hint("One ID per line or separated by commas. Fetch the list from the endpoint to pick them.")))
                 .child(v_flex().gap_1()
                     .child(field("API Key", text_field(self.custom_key.clone(), cx)))
-                    .child(hint("Leave blank to keep the stored key. $ENV_VAR references an environment variable.", cx))));
+                    .child(hint("Leave blank to keep the stored key. $ENV_VAR references an environment variable."))));
         if self.custom_incomplete {
             card = card.child(Label::new("The endpoint returned more models than Zepi lists. Enter the rest manually.").size(LabelSize::Small).color(Color::Warning));
         }
@@ -1073,7 +1071,7 @@ impl PiSettingsView {
             .into_any_element()
     }
 
-    fn enabled_section(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn enabled_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let total: usize = self.providers().iter().map(|p| p["models"].as_array().map(|m| m.len()).unwrap_or(0)).sum();
         let enabled = self.enabled_refs().len();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
@@ -1177,7 +1175,7 @@ impl PiSettingsView {
             .into_any_element()
     }
 
-    fn mcp_page(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn mcp_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let servers = self.extensions.as_ref().and_then(|data| data["mcp"].as_array()).cloned().unwrap_or_default();
         let loaded = self.extensions.is_some();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
@@ -1482,18 +1480,6 @@ fn candidate_label(item: &Value, id: &str) -> String {
         parts.push("vision".to_owned());
     }
     parts.join(" · ")
-}
-
-fn runtime_text(value: &Value) -> String {
-    if value.is_null() { String::new() } else { value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()) }
-}
-fn runtime_choice(value: &Value) -> String {
-    match value {
-        Value::Null => "Use pi default".into(), Value::Bool(true) => "On".into(), Value::Bool(false) => "Off".into(),
-        Value::String(value) if value == "one-at-a-time" => "One at a time".into(),
-        Value::String(value) if value == "all" => "All pending messages".into(),
-        _ => runtime_text(value),
-    }
 }
 
 fn field(label: &str, element: impl IntoElement) -> gpui::AnyElement {

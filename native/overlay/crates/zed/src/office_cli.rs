@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use zepi_ui::office_page_indices;
 
 const MAX_PIXELS: f64 = 6_000_000.0;
-/// Renders older than this are removed on the next run, so the cache cannot grow forever.
-const RENDER_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const USAGE: &str =
     "usage: zepi office render <file> [--out DIR] [--dpi N] [--pages 1-3,5] [--cells B10:E40] | zepi office help";
 
@@ -210,39 +208,6 @@ fn render_docx(
         files.push(name);
     }
     Ok(files)
-}
-
-/// State root shared with the viewers: temp images live here.
-pub fn state_root() -> PathBuf {
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(dir) => PathBuf::from(dir).join("Zepi"),
-        None => std::env::temp_dir().join("zepi"),
-    }
-}
-
-/// Drops slide and page images the viewers left behind more than a week ago.
-pub fn purge_temp(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        let stale = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age.as_secs() > RENDER_TTL_SECS);
-        if !stale {
-            continue;
-        }
-        if metadata.is_dir() {
-            std::fs::remove_dir_all(entry.path()).ok();
-        } else {
-            std::fs::remove_file(entry.path()).ok();
-        }
-    }
 }
 
 /// Keeps a raster under MAX_PIXELS so a large page does not exhaust memory.

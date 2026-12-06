@@ -27,6 +27,16 @@ export async function runAcp(options = {}) {
         .onRequest("_zepi/ui/shortcut", {parse(value) { if (!value || typeof value.sessionId !== "string" || typeof value.key !== "string" || value.key.length > 100 || typeof value.generation !== "string" || value.generation.length > 100) throw new Error("Invalid shortcut input"); return value; }}, ({params, signal}) => impl.live.get(params.sessionId)?.pi[Symbol.for("zepi.pi.shortcuts")]?.invoke(params, signal) ?? {handled: false})
         .onRequest(LOADED_TURN_QUERY_METHOD, loadedTurnQueryParser, (context) => impl.loadedTurnQuery(context))
         .onNotification(methods.agent.session.cancel, (context) => impl.cancel(context));
+    const copySession = options.copySession;
+    if (copySession) app.onRequest("_zepi/session/copy", {parse(value) {
+        if (!value || typeof value.sessionId !== "string" || !value.sessionId || typeof value.cwd !== "string" ||
+            (value.messageId !== undefined && (typeof value.messageId !== "string" || !value.messageId)) ||
+            (value.sourceTitle !== undefined && typeof value.sourceTitle !== "string") ||
+            (value.pickMessage !== undefined && typeof value.pickMessage !== "boolean") ||
+            (value.pickMessage && value.messageId !== undefined))
+            throw new Error("Invalid session copy request");
+        return value;
+    }}, context => impl.copySession(context, copySession));
     const stream = options.stream ?? ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
     const connection = app.connect(stream);
     return { connection, agent: impl };

@@ -21,7 +21,7 @@ use gpui::{
 
 use language::Buffer;
 use platform_title_bar::PlatformTitleBar;
-use project::{DisableAiSettings, Project, ProjectPath, Worktree, WorktreeId};
+use project::{Project, ProjectPath, Worktree, WorktreeId};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -4445,7 +4445,8 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    pub(crate) fn active_project(&self, cx: &App) -> Option<Entity<Project>> {
+    #[cfg(test)]
+    fn active_project(&self, cx: &App) -> Option<Entity<Project>> {
         let original_window = self.original_window.as_ref()?;
         let multi_workspace = original_window.read(cx).ok()?;
         Some(multi_workspace.workspace().read(cx).project().clone())

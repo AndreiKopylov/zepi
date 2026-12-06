@@ -1,6 +1,11 @@
 @echo off
 rem Compile the ACP adapter + pi into a single bun binary (no Node at runtime).
 rem Uses the pinned bun (native/bun.json) so the build is machine-independent.
+setlocal
+set "OUT=%~dp0..\..\zepi-build\release-fast"
+if not "%~1"=="" set "OUT=%~f1"
+if not exist "%OUT%\" mkdir "%OUT%"
+if not exist "%OUT%\" exit /b 1
 set "BUN=%~dp0..\.local\bun\bun.exe"
 if not exist "%BUN%" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare-bun.ps1"
 cd /d "%~dp0..\packages\acp"
@@ -18,14 +23,14 @@ set "HOST=node_modules\@earendil-works\pi-codemode\dist\runtime"
 mkdir "%HOST%\src\extensions\codemode" 2>nul
 > "%HOST%\src\extensions\codemode\worker.ts" echo // @ts-nocheck
 >> "%HOST%\src\extensions\codemode\worker.ts" echo import "../../../../../../../@earendil-works/pi-coding-agent/dist/extensions/codemode/worker.js";
-"%BUN%" build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv src/cli.ts src/extensions/codemode/worker.ts src/utils/image-resize-worker.ts "%HOST%\src\extensions\codemode\worker.ts" --outfile "%~dp0..\..\zepi-build\release-fast\agent.exe"
+"%BUN%" build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv src/cli.ts src/extensions/codemode/worker.ts src/utils/image-resize-worker.ts "%HOST%\src\extensions\codemode\worker.ts" --outfile "%OUT%\agent.exe"
 if errorlevel 1 exit /b 1
 rem pi-tui native prebuild for the standalone interactive TUI (same layout as pi.exe).
-set "OUT=%~dp0..\..\zepi-build\release-fast"
 mkdir "%OUT%\native\win32\prebuilds\win32-x64" 2>nul
-copy /Y "node_modules\@earendil-works\pi-tui\native\win32\prebuilds\win32-x64\win32-platform.node" "%OUT%\native\win32\prebuilds\win32-x64\" >nul
+copy /Y "node_modules\@earendil-works\pi-tui\native\win32\prebuilds\win32-x64\win32-platform.node" "%OUT%\native\win32\prebuilds\win32-x64\" >nul || exit /b 1
 rem pi assets in subfolders next to the exe (PI_PACKAGE_DIR / photon fallback).
 mkdir "%OUT%\pi" 2>nul
-copy /Y "node_modules\@earendil-works\pi-coding-agent\package.json" "%OUT%\pi\package.json" >nul
+copy /Y "node_modules\@earendil-works\pi-coding-agent\package.json" "%OUT%\pi\package.json" >nul || exit /b 1
 mkdir "%OUT%\photon" 2>nul
-copy /Y "node_modules\@earendil-works\pi-coding-agent\node_modules\@silvia-odwyer\photon-node\photon_rs_bg.wasm" "%OUT%\photon\photon_rs_bg.wasm" >nul
+copy /Y "node_modules\@earendil-works\pi-coding-agent\node_modules\@silvia-odwyer\photon-node\photon_rs_bg.wasm" "%OUT%\photon\photon_rs_bg.wasm" >nul || exit /b 1
+exit /b 0

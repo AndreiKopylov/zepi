@@ -55,6 +55,7 @@ impl gpui::Render for SheetView {
             return div().size_full().bg(colors.panel_background).into_any_element();
         };
         let zoom = self.zoom;
+        let font_scale = sheet_font_scale();
         let (active_row, active_col) = self.active_cell();
         let date_system = wb.date_system;
         let styles = &wb.styles;
@@ -452,7 +453,7 @@ impl gpui::Render for SheetView {
                     let fmt = NumberFormat::parse_cached(&style.num_fmt.0);
                     let formatted = format_value(value, &fmt, date_system);
                     if !formatted.text.is_empty() || is_edited {
-                        let font_size = (style.font.size * office_knob_f("sheet.fontScale", 4.0 / 3.0) as f32 * zoom).clamp(1.0, 40.0);
+                        let font_size = (style.font.size * font_scale * zoom).clamp(1.0, 40.0);
                         let color = model_color_hsla(&style.font.color, text_color, &wb.theme.colors);
                         let align = cell_editor_align(style.align.h, formatted.numeric, is_edited && editing_formula);
                         let right_padding = if style.align.h == HAlign::General {
@@ -500,12 +501,11 @@ impl gpui::Render for SheetView {
                             wb.rich.iter().find(|r| r.text == formatted.text)
                         };
                         if let Some(rs) = rs_opt {
-                            let knob = office_knob_f("sheet.fontScale", 4.0 / 3.0) as f32;
                             let family = SharedString::from(style.font.name.clone());
                             let base_color = color;
                             let mut runs: Vec<(String, f32, Hsla, bool, bool, bool, bool)> = Vec::new();
                             for run in &rs.runs {
-                                runs.push((run.text.clone(), (run.size.unwrap_or(style.font.size) * knob * zoom).clamp(1.0, 40.0), run.color.map(|cc| gpui::rgb(cc).into()).unwrap_or(base_color), run.bold || style.font.bold, run.italic || style.font.italic, run.underline, run.strike));
+                                runs.push((run.text.clone(), (run.size.unwrap_or(style.font.size) * font_scale * zoom).clamp(1.0, 40.0), run.color.map(|cc| gpui::rgb(cc).into()).unwrap_or(base_color), run.bold || style.font.bold, run.italic || style.font.italic, run.underline, run.strike));
                             }
                             let inner_w = (width + 2.0).max(10.0);
                             let right_edge = width - right_padding - if has_border { 0.0 } else { 1.0 };
@@ -711,16 +711,11 @@ impl gpui::Render for SheetView {
         if self.editing {
             if let Some((left, top, width, height)) = edit_rect {
                 let estyle = styles.get(sheet.style_id(CellRef::new(self.edit_row, self.edit_col)));
-                let font_size = (estyle.font.size * office_knob_f("sheet.fontScale", 4.0 / 3.0) as f32 * zoom).clamp(1.0, 40.0);
-                let st_bold = estyle.font.bold;
-                let st_italic = estyle.font.italic;
                 let edit_bg = if estyle.fill.pattern == PatternType::Solid {
                     model_color_hsla(&estyle.fill.fg, cell_bg, &wb.theme.colors)
                 } else {
                     cell_bg
                 };
-                self.edit_font_px = font_size;
-                self.edit_font_cur = edit_font(&estyle.font.name, st_bold, st_italic);
                 let (th, tdiv) = edit_text.take().unwrap_or((height, div().w_full()));
                 let h = height.max(th + 2.0);
                 self.edit_rect_cache = Some((left, top, width, h));

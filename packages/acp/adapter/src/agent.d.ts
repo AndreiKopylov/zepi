@@ -15,6 +15,7 @@ export declare class PiAcpAgent {
     private disposed;
     private disposePromise;
     private disposeSucceeded;
+    private supportsCompaction;
     constructor(deps: PiAcpDeps);
     refreshGlobalModelScope(): Promise<void>;
     initialize(_context: AgentRequestContext<InitializeRequest>): {

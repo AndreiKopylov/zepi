@@ -15,8 +15,9 @@ use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Result, anyhow};
 use base64::Engine as _;
 use editor::{
-    Addon, AnchorRangeExt, ContextMenuOptions, Editor, EditorElement, EditorEvent, EditorMode,
-    EditorStyle, Inlay, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset,
+    Addon, AnchorRangeExt, ContextMenuOptions, DisplayPoint, Editor, EditorElement, EditorEvent,
+    EditorMode, EditorStyle, HighlightKey, Inlay, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot,
+    NavigationOverlayKey, ToOffset, display_map::DisplaySnapshot,
     actions::{Copy, Cut, Paste},
     code_context_menus::CodeContextMenu,
     display_map::{CreaseId, CreaseSnapshot},
@@ -40,7 +41,7 @@ use settings::Settings;
 use std::{cmp::min, fmt::Write, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 use text::LineEnding;
 use theme_settings::ThemeSettings;
-use ui::{ContextMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*};
 use util::paths::PathStyle;
 use util::{ResultExt, debug_panic};
 use workspace::{CollaboratorId, Workspace};
@@ -260,6 +261,8 @@ pub struct MessageEditor {
     )>,
     mention_set: Entity<MentionSet>,
     editor: Entity<Editor>,
+    prompt_mark_highlights: Vec<(Range<multi_buffer::Anchor>, gpui::Hsla)>,
+    saved_prompt_text: Option<(String, Vec<Range<usize>>)>,
     workspace: WeakEntity<Workspace>,
     session_capabilities: SharedSessionCapabilities,
     local_commands: SharedLocalCommands,
@@ -569,20 +572,7 @@ impl MessageEditor {
             });
             editor.register_addon(MessageEditorAddon::new());
 
-            editor.set_custom_context_menu(|editor, _point, window, cx| {
-                let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
-
-                Some(ContextMenu::build(window, cx, |menu, _, _| {
-                    menu.action("Cut", Box::new(editor::actions::Cut))
-                        .action_disabled_when(
-                            !has_selection,
-                            "Copy",
-                            Box::new(editor::actions::Copy),
-                        )
-                        .action("Paste", Box::new(editor::actions::Paste))
-                        .action("Paste as Plain Text", Box::new(PasteRaw))
-                }))
-            });
+            Self::install_context_menu(&mut editor, |menu, _, _, _, _| (menu, None));
 
             editor
         });
@@ -686,6 +676,8 @@ impl MessageEditor {
         Self {
             zepi_component: None,
             editor,
+            prompt_mark_highlights: Vec::new(),
+            saved_prompt_text: None,
             mention_set,
             workspace,
             session_capabilities,
@@ -1982,6 +1974,73 @@ impl MessageEditor {
             .detach_and_log_err(cx);
     }
 
+    fn install_context_menu(
+        editor: &mut Editor,
+        extend: impl Fn(
+            ContextMenu,
+            &Editor,
+            DisplayPoint,
+            &DisplaySnapshot,
+            &App,
+        ) -> (ContextMenu, Option<ContextMenuEntry>) + 'static,
+    ) {
+        editor.set_custom_context_menu(move |editor, point, window, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let has_selection = editor.has_non_empty_selection(&snapshot);
+            Some(ContextMenu::build(window, cx, |menu, _, cx| {
+                let (menu, footer) = extend(menu, editor, point, &snapshot, cx);
+                menu.action("Cut", Box::new(editor::actions::Cut))
+                    .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
+                    .action("Paste", Box::new(editor::actions::Paste))
+                    .action("Paste as Plain Text", Box::new(PasteRaw))
+                    .when_some(footer, |menu, entry| menu.separator().item(entry))
+            }))
+        });
+    }
+
+    pub(crate) fn extend_context_menu(
+        &mut self,
+        extend: impl Fn(
+            ContextMenu,
+            &Editor,
+            DisplayPoint,
+            &DisplaySnapshot,
+            &App,
+        ) -> (ContextMenu, Option<ContextMenuEntry>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, _| Self::install_context_menu(editor, extend));
+    }
+
+    pub(crate) fn set_prompt_mark_highlights(
+        &mut self,
+        ranges: Vec<(Range<usize>, gpui::Hsla)>,
+        cx: &mut Context<Self>,
+    ) {
+        if ranges.is_empty() && self.prompt_mark_highlights.is_empty() {
+            return;
+        }
+        let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
+        let highlights: Vec<_> = ranges.into_iter().map(|(range, color)| {
+            let start = snapshot.anchor_after(MultiBufferOffset(range.start));
+            let end = snapshot.anchor_before(MultiBufferOffset(range.end));
+            (start..end, color)
+        }).collect();
+        if self.prompt_mark_highlights == highlights {
+            return;
+        }
+        let (ranges, colors): (Vec<_>, Vec<_>) = highlights.iter().cloned().unzip();
+        self.prompt_mark_highlights = highlights;
+        let key = HighlightKey::NavigationOverlay(NavigationOverlayKey::unique::<Self>());
+        self.editor.update(cx, |editor, cx| {
+            if ranges.is_empty() {
+                editor.clear_background_highlights(key, cx);
+            } else {
+                editor.highlight_background(key, &ranges, move |index, _| colors[*index], cx);
+            }
+        });
+    }
+
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.editor.update(cx, |message_editor, cx| {
             message_editor.set_read_only(read_only);
@@ -2004,12 +2063,25 @@ impl MessageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // This also replaces read-only transcript content; input actions such as
-        // Editor::clear intentionally cannot modify those buffers.
+        self.replace_message(message, false, window, cx);
+    }
+
+    fn replace_message(
+        &mut self,
+        message: Vec<acp_v2::ContentBlock>,
+        capture_text_ranges: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Range<usize>> {
+        // Editor::clear cannot replace read-only transcript content.
         self.editor
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         self.clear_mentions(cx);
-        self.insert_message_blocks(message, false, window, cx);
+        self.insert_message_blocks(message, false, capture_text_ranges, window, cx)
+    }
+
+    pub(crate) fn saved_prompt_text(&self) -> Option<(&str, &[Range<usize>])> {
+        self.saved_prompt_text.as_ref().map(|(text, ranges)| (text.as_str(), ranges.as_slice()))
     }
 
     pub fn set_source_message(
@@ -2018,11 +2090,16 @@ impl MessageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.saved_prompt_text = None;
         if source_blocks
             .iter()
             .all(acp_thread::content::can_convert_to_v1)
         {
-            self.set_message(source_blocks, window, cx);
+            let capture = self.agent_id.as_ref() == "zepi-pi";
+            let ranges = self.replace_message(source_blocks, capture, window, cx);
+            if !ranges.is_empty() {
+                self.saved_prompt_text = Some((self.text(cx), ranges));
+            }
             return;
         }
 
@@ -2060,22 +2137,24 @@ impl MessageEditor {
             });
         }
 
-        self.insert_message_blocks(message, true, window, cx);
+        self.insert_message_blocks(message, true, false, window, cx);
     }
 
     fn insert_message_blocks(
         &mut self,
         message: Vec<acp_v2::ContentBlock>,
         append_to_existing: bool,
+        capture_text_ranges: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<Range<usize>> {
         let Some(workspace) = self.workspace.upgrade() else {
-            return;
+            return Vec::new();
         };
 
         let path_style = workspace.read(cx).project().read(cx).path_style(cx);
         let mut text = String::new();
+        let mut text_ranges: Vec<Range<usize>> = Vec::new();
         let mut mentions = Vec::new();
         let append_normalized = |text: &mut String, mut segment: String| {
             LineEnding::normalize(&mut segment);
@@ -2085,7 +2164,15 @@ impl MessageEditor {
         for chunk in message {
             match chunk {
                 acp_v2::ContentBlock::Text(text_content) => {
+                    let start = text.len();
                     append_normalized(&mut text, text_content.text);
+                    if capture_text_ranges && start < text.len() {
+                        if let Some(last) = text_ranges.last_mut().filter(|last| last.end == start) {
+                            last.end = text.len();
+                        } else {
+                            text_ranges.push(start..text.len());
+                        }
+                    }
                 }
                 acp_v2::ContentBlock::Resource(acp_v2::EmbeddedResource {
                     resource: acp_v2::EmbeddedResourceResource::TextResourceContents(resource),
@@ -2164,7 +2251,7 @@ impl MessageEditor {
         }
 
         if text.is_empty() && mentions.is_empty() {
-            return;
+            return text_ranges;
         }
 
         let insertion_start = if append_to_existing {
@@ -2218,6 +2305,7 @@ impl MessageEditor {
         }
 
         cx.notify();
+        text_ranges
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -6651,6 +6739,34 @@ mod tests {
         let mention_uris =
             message_editor.update(cx, |editor, cx| editor.mention_set.read(cx).mentions());
         assert_eq!(mention_uris.len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_saved_prompt_text_tracks_normalized_text_around_attachments(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (message_editor, cx) = setup_message_editor(cx).await;
+
+        message_editor.update_in(cx, |editor, window, cx| {
+            editor.agent_id = AgentId::new("zepi-pi");
+            editor.set_source_message(
+                vec![
+                    "Café\r\n".into(),
+                    acp_v2::ContentBlock::ResourceLink(acp_v2::ResourceLink::new(
+                        "file.txt",
+                        "file:///project/file.txt",
+                    )),
+                    "\nAfter".into(),
+                ],
+                window,
+                cx,
+            );
+            let (source, ranges) = editor.saved_prompt_text().unwrap();
+            assert_eq!(source, editor.text(cx));
+            assert_eq!(
+                ranges.iter().map(|range| &source[range.clone()]).collect::<Vec<_>>(),
+                ["Café\n", "\nAfter"],
+            );
+        });
     }
 
     #[gpui::test]

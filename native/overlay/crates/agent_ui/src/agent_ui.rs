@@ -298,6 +298,8 @@ actions!(
         ToggleNewThreadMenu,
         /// Toggles the options menu for agent settings and preferences.
         ToggleOptionsMenu,
+        /// Shows or hides the chat minimap.
+        ToggleChatMinimap,
         /// Toggles the profile or mode selector for switching between agent profiles.
         ToggleProfileSelector,
         /// Cycles through available session modes.
@@ -664,6 +666,7 @@ pub fn init(
     prompt_store::init(cx);
     agent_panel::init(cx);
     thread_metadata_store::init(cx);
+    draft_prompt_store::prune_empty_pi_drafts_on_load(cx);
     terminal_thread_metadata_store::init(cx);
     update_command_palette_filter(cx);
 }

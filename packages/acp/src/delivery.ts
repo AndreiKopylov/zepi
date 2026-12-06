@@ -18,9 +18,14 @@ export function createDeliveryLedger(pi:AgentSession, changed:(id:string,state:s
   const running = new Set<string>();
   const steering = new Map<string,Steering>();
   const enqueueContext = new AsyncLocalStorage<Steering>();
-  const promptContext = new AsyncLocalStorage<{prompt:PromptRequest['prompt']; recorded:boolean}>();
-  const invokeWithPrompt = <T>(params:PromptRequest, invoke:()=>Promise<T>) =>
-    promptContext.run({prompt:structuredClone(params.prompt), recorded:false}, invoke);
+  const promptContext = new AsyncLocalStorage<{prompt:PromptRequest['prompt']; entry?:string}>();
+  const invokeWithPrompt = async (params:PromptRequest, invoke:()=>Promise<PromptResponse>) => {
+    const context: NonNullable<ReturnType<typeof promptContext.getStore>> = {prompt:structuredClone(params.prompt)};
+    const response = await promptContext.run(context, invoke);
+    if (context.entry && params._meta?.zepiPromptEntry === true)
+      return {...response, _meta:{...response._meta, zepiPromptEntry:context.entry}};
+    return response;
+  };
   const recordPrompt = (id:string, prompt:PromptRequest['prompt']) => {
     if(prompt.some(block=>block.type==='resource'||block.type==='resource_link'))
       appendZepiEntry(pi.sessionManager,'zepi.prompt.v1',{messageId:id,prompt});
@@ -77,7 +82,7 @@ export function createDeliveryLedger(pi:AgentSession, changed:(id:string,state:s
     if(message.role==='user') {
       const original=promptContext.getStore();
       if(item)recordPrompt(entry,item.prompt);
-      else if(original&&!original.recorded){original.recorded=true;recordPrompt(entry,original.prompt);}
+      else if(original&&!original.entry){original.entry=entry;recordPrompt(entry,original.prompt);}
     }
     if(item){
       messageOwners.delete(message);

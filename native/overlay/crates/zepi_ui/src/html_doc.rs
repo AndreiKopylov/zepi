@@ -669,17 +669,3 @@ fn collapse(text: &str) -> String {
     }
     out
 }
-
-fn raw_text(node: &Handle) -> String {
-    let mut out = String::new();
-    match &node.data {
-        NodeData::Text { contents } => out.push_str(&contents.borrow()),
-        NodeData::Element { name, .. } if name.local.as_ref() == "br" => out.push('\n'),
-        _ => {
-            for child in node.children.borrow().iter() {
-                out.push_str(&raw_text(child));
-            }
-        }
-    }
-    out
-}

@@ -14,7 +14,7 @@ use crate::slides_viewer::{
 };
 use crate::slides_viewer::{office_knob, office_thumb_color, place_region_toolbar};
 use wordcraft_doc::Document;
-use wordcraft_layout::{DocLayout, LayoutCache, LayoutOptions, Placed, ViewMode};
+use wordcraft_layout::{DocLayout, LayoutCache, LayoutOptions, Placed};
 use wordcraft_render::{RenderOptions, render_page};
 use editor::{Editor, EditorEvent, EditorMode};
 use gpui::prelude::*;
@@ -177,6 +177,7 @@ pub struct WordItem {
     pub doc: Option<Arc<Document>>,
     pub layout: Option<Arc<DocLayout>>,
     pub import_error: Option<String>,
+    loaded_stamp: Option<crate::office_file::DiskStamp>,
 }
 
 impl project::ProjectItem for WordItem {
@@ -203,22 +204,26 @@ impl project::ProjectItem for WordItem {
         let path = path.clone();
         let abs_for_err = abs_path.clone();
         Some(cx.spawn(async move |cx| {
-            let loaded = cx
+            let (attempted, loaded) = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&abs_path)?;
-                    let (doc, layout) = import_doc(&bytes)?;
-                    anyhow::Ok((doc, layout, abs_path))
+                    let attempted = crate::disk_stamp(&abs_path);
+                    (attempted, crate::office_file::import_stamped(&abs_path, import_doc))
                 })
                 .await;
+            let loaded = loaded.and_then(|(imported, stamp)| {
+                crate::office_file::check_stamp(&abs_for_err, stamp)?;
+                Ok((imported, stamp))
+            });
             Ok(match loaded {
-                Ok((doc, layout, abs_path)) => cx.new(|_| WordItem {
+                Ok(((doc, layout), stamp)) => cx.new(|_| WordItem {
                     path,
                     entry_id,
-                    abs_path,
+                    abs_path: abs_for_err,
                     doc: Some(doc),
                     layout: Some(layout),
                     import_error: None,
+                    loaded_stamp: Some(stamp),
                 }),
                 Err(error) => cx.new(|_| WordItem {
                     path,
@@ -227,6 +232,7 @@ impl project::ProjectItem for WordItem {
                     doc: None,
                     layout: None,
                     import_error: Some(format!("{error:#}")),
+                    loaded_stamp: attempted,
                 }),
             })
         }))
@@ -313,8 +319,6 @@ pub struct WordView {
     // texture cache cannot serve stale pixels after the file changed
     raster_gen: u32,
     image_tag: u32,
-    // mtime+size of the bytes currently shown; the poll compares against it
-    loaded_stamp: Option<(u64, u64)>,
     scale: f32,
 }
 
@@ -360,7 +364,6 @@ impl WordView {
         project: Entity<Project>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let loaded_stamp = crate::disk_stamp(&item.read(cx).abs_path);
         let mut this = Self {
             item,
             focus_handle: cx.focus_handle(),
@@ -390,7 +393,6 @@ impl WordView {
             stale: HashMap::default(),
             raster_gen: 0,
             image_tag: next_image_tag(),
-            loaded_stamp,
             scale: 1.0,
         };
         this.ensure(0, cx);
@@ -401,7 +403,10 @@ impl WordView {
                 .timer(Duration::from_secs(2))
                 .await;
             let Ok((abs, loaded)) =
-                this.read_with(cx, |this, cx| (this.item.read(cx).abs_path.clone(), this.loaded_stamp))
+                this.read_with(cx, |this, cx| {
+                    let item = this.item.read(cx);
+                    (item.abs_path.clone(), item.loaded_stamp)
+                })
             else {
                 break;
             };
@@ -439,7 +444,7 @@ impl WordView {
         this
     }
 
-    /// Debounced reload after the pptx changes on disk (worktree fs watch).
+    /// Debounced reload after the document changes on disk.
     fn schedule_reload(&mut self, cx: &mut Context<Self>) {
         if self._watch_task.is_some() {
             // file changed again mid-reload - queue another pass
@@ -452,7 +457,7 @@ impl WordView {
             cx.background_executor()
                 .timer(Duration::from_millis(office_knob("reloadDebounceMs", 600)))
                 .await;
-            // PowerPoint/OneDrive may hold the file briefly after save - retry
+            // Word or OneDrive may briefly hold the file after a save.
             let mut imported = Err(anyhow::anyhow!("not attempted"));
             for attempt in 0..4u32 {
                 if attempt > 0 {
@@ -463,10 +468,7 @@ impl WordView {
                 let abs_try = abs.clone();
                 imported = cx
                     .background_executor()
-                    .spawn(async move {
-                        let bytes = std::fs::read(&abs_try)?;
-                        anyhow::Ok(import_doc(&bytes)?)
-                    })
+                    .spawn(async move { crate::office_file::import_stamped(&abs_try, import_doc) })
                     .await;
                 if imported.is_ok() {
                     break;
@@ -478,16 +480,16 @@ impl WordView {
             }
             let _ = this.update(cx, |this, cx| {
                 this._watch_task = None;
-                let again = std::mem::take(&mut this.reload_again);
+                let mut again = std::mem::take(&mut this.reload_again);
                 match imported {
-                    Ok((doc, layout)) => {
+                    Ok(((doc, layout), stamp)) if crate::disk_stamp(&abs) == Some(stamp) => {
                         log::info!("word_viewer: document reloaded from disk");
                         item.update(cx, |item, _| {
                             item.doc = Some(doc);
                             item.layout = Some(layout);
                             item.import_error = None;
+                            item.loaded_stamp = Some(stamp);
                         });
-                        this.loaded_stamp = crate::disk_stamp(&item.read(cx).abs_path);
                         this.raster_gen = this.raster_gen.wrapping_add(1);
                         this.stale = std::mem::take(&mut this.cache);
                         this.order.clear();
@@ -499,6 +501,7 @@ impl WordView {
                         this.ensure_visible(cx);
                         cx.notify();
                     }
+                    Ok(_) => again = true,
                     Err(error) => {
                         log::warn!("word_viewer: reload failed: {error:#}");
                     }

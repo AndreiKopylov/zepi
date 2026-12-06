@@ -4,6 +4,50 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.15] - 2026-12-06
+
+### Added
+
+- Jump to any pi chat prompt from the right-edge minimap, which previews the prompt and its
+  answer on hover, or browse prompts in **Chat Navigation**. Hide or show the minimap with
+  `Alt+Shift+M` or from the chat options menu.
+- Use **Mark Selection** to save color highlights on selected text in completed pi replies and
+  saved user prompts. Marks survive reopening the chat. Their minimap markers preview the text on
+  hover and jump to the exact fragment on click. A marked prompt uses one colored minimap marker;
+  if it has several marks, click to choose a fragment. **Chat Navigation** still lists whole prompts
+  and marks in chat order. Remove a mark from its right-click menu, select a range to remove all
+  overlapping marks, or use **Remove All Selection Marks** to clear the current chat's marks after
+  confirmation.
+- Use **Clone Thread** in the sidebar to copy a saved pi conversation, or **Fork from Here** on one of your messages to start a new chat with the preceding history and that message in the draft.
+
+### Changed
+
+- Build the Windows installer and portable ZIP from the same freshly staged release bundle.
+- Update the Windows quickstart with the prerequisites and steps to build both the editor and agent.
+- Store Voice input settings in `%LOCALAPPDATA%\Zepi\voice`, alongside its default Whisper downloads.
+  To keep previous Voice input settings, move `pi\voice\settings.json` into `voice` before updating.
+  Explicitly configured Whisper folders are unchanged.
+
+### Removed
+
+- Remove the startup purge of the legacy `%LOCALAPPDATA%\Zepi\temp` folder. Office viewers render
+  previews in memory and no longer write images there, so the folder can be deleted safely.
+- Remove unused migration code for legacy flat Zepi settings. Use `zepi.agent` and `zepi.office`
+  for current settings. Existing settings files are not cleaned up or rewritten by this change.
+
+### Fixed
+
+- Make chat minimap markers easier to click. The active marker tracks visible prompts and marked
+  text as you scroll, and clicking a fully visible prompt highlights it without moving the chat.
+- Use the same default font scale for spreadsheet row auto-fit and text rendering, so wrapped
+  text is not measured at a smaller scale than it is drawn.
+- Keep Word and PowerPoint previews in sync when a file changes during loading. Preserve the displaced workbook and report a conflict if an external save races with Zepi's Windows XLSX save.
+- Retry transient pi session ownership errors and stop the session if its lease can no longer be verified, rather than letting two agents continue the same task.
+- Preserve simultaneous Browser and MCP settings edits, and support Browser install paths containing apostrophes.
+- Show token counts in the pi `/compact` result header and keep the full summary collapsed by default.
+- Run pi `/clone` and `/fork` without starting a chat turn or marking the original thread unread.
+- Do not persist empty pi drafts in thread history. Remove old empty draft records while keeping drafts with text or attachments.
+
 ## [0.0.14] - 2026-12-04
 
 ### Added
@@ -815,10 +859,9 @@ All notable changes to Zepi are documented here. The format follows
   computed with the same line height the editor paints with.
 - Composer line spacing follows `zepi.threadLineHeight` (the thread markdown knob, default 1.5)
   and hot-reloads, including an already dragged composer height.
-- Reading a file outside the project no longer fails with `File is outside this workspace`:
-  reads follow the product full-access rule, so screenshots and documents handed by path open
-  directly instead of being copied into the project. Private workspace storage
-  (`.git`, `.local`, `.pi`, review temps) stays restricted.
+- Like pi, Zepi can read files outside the project, so screenshots and documents open directly by
+  path. Editor-backed file tools restrict private storage within the project (`.git`, `.local`,
+  `.pi`, and temporary review files); this is not a global read restriction.
 - File links also resolve code spans written relative to a subfolder or nested repo: a unique
   suffix match against the project file index becomes a clickable link; ambiguous matches stay
   plain code.

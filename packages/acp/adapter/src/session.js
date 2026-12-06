@@ -41,6 +41,7 @@ export class PiSession {
     disposed = false;
     unsubscribe;
     activeTurn;
+    liveAssistantId;
     steerChain = Promise.resolve();
     configReserved = false;
     cleanupDirty = false;
@@ -69,6 +70,8 @@ export class PiSession {
         this.settingsManager = options.settingsManager;
         this.childRegistry = options.childRegistry;
         this.lifecycleController = options.lifecycleController;
+        this.ownership = options.ownership;
+        this.supportsCompaction = options.supportsCompaction;
         this.onWedged = options.onWedged;
         const innerAfterToolCall = this.pi.agent.afterToolCall;
         this.pi.agent.afterToolCall = async (context, signal) => {
@@ -99,8 +102,33 @@ export class PiSession {
                 : undefined;
             if (event.type === "tool_execution_end")
                 this.failedMcpResults.delete(event.toolCallId);
-            for (const update of translateEvent(event, failedResult))
-                this.enqueue(this.linkFileRefs(update));
+            for (const update of translateEvent(event, failedResult)) {
+                if (event.type === "message_update") {
+                    this.liveAssistantId ??= `zepi-live:${randomUUID()}`;
+                    update.messageId = this.liveAssistantId;
+                }
+                const linked = this.linkFileRefs(update);
+                if (linked.sessionUpdate !== "agent_message_chunk" || linked.content?.type !== "text" || linked.content.text)
+                    this.enqueue(linked);
+            }
+            if (event.type === "message_end" && event.message.role === "assistant")
+                this.finishAssistantMessage(event.message);
+        });
+    }
+    finishAssistantMessage(message) {
+        const liveId = this.liveAssistantId;
+        if (!liveId) return;
+        this.liveAssistantId = undefined;
+        const held = this.fileLinks.flush();
+        this.fileLinks = createFileLinker(this.cwd, this.getFileIndex);
+        if (held) this.enqueue({sessionUpdate: "agent_message_chunk", messageId: liveId, content: {type: "text", text: held}});
+        // Pi appends the journal entry synchronously after notifying message_end listeners.
+        queueMicrotask(() => {
+            if (!this.manager.getSessionFile()) return;
+            const leaf = this.manager.getLeafEntry();
+            const entry = leaf?.type === "message" && leaf.message === message ? leaf
+                : this.manager.getBranch().findLast(entry => entry.type === "message" && entry.message === message);
+            if (entry) this.enqueue({sessionUpdate: "session_info_update", _meta: {zepiMessageSaved: {liveId, messageId: entry.id}}});
         });
     }
     linkFileRefs(update) {
@@ -201,6 +229,8 @@ export class PiSession {
         })
             .finally(() => {
             this.pump = undefined;
+            if (!this.stopped && this.pending.length > 0)
+                this.startPump();
         });
         this.pump.catch(() => undefined);
     }
@@ -223,9 +253,12 @@ export class PiSession {
             .map(entry => [entry.data.toolCallId, entry.data.durationMs]));
         return entries.flatMap(entry => {
             const prompt = entry.type === 'message' && entry.message.role === 'user' ? snapshots.get(entry.id) : undefined;
-            return prompt ? prompt.map(content => ({sessionUpdate:'user_message_chunk',messageId:entry.id,content:structuredClone(content)})) : replayEntry(entry).map(update => {
+            return prompt ? prompt.map(content => ({sessionUpdate:'user_message_chunk',messageId:entry.id,content:structuredClone(content)})) : replayEntry(entry, this.supportsCompaction).map(update => {
                 if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
                     return { ...update, content: { ...update.content, text: linkifyText(update.content.text, this.cwd, this.getFileIndex) } };
+                if (update.sessionUpdate === 'compaction_update' && update.summary)
+                    return { ...update, summary: update.summary.map(block => block.type === 'text'
+                        ? { ...block, text: linkifyText(block.text, this.cwd, this.getFileIndex) } : block) };
                 if (update.sessionUpdate !== 'tool_call_update' || !durations.has(update.toolCallId)) return update;
                 return {...update, _meta:{...update._meta,...toolDurationMeta(durations.get(update.toolCallId))}};
             });
@@ -252,6 +285,7 @@ export class PiSession {
         let release;
         try {
             release = await this.mcpBridge.acquireTurnBoundary();
+            this.ownership?.check();
             if (this.closing)
                 throw adapterError("session_busy");
             return await this.applyConfigAtBoundary(configId, value);
@@ -272,13 +306,15 @@ export class PiSession {
         if (turn.completed)
             return;
         const held = this.fileLinks.flush();
-        if (held) this.enqueue({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: held } });
+        if (held) this.enqueue({ sessionUpdate: "agent_message_chunk", messageId: this.liveAssistantId, content: { type: "text", text: held } });
+        this.liveAssistantId = undefined;
         const state = {version: 1, id: turn.zepiId, status: terminalTurnStatus(outcome)};
         try {
+            this.ownership?.check();
             appendZepiEntry(this.manager, TURN_RECORD, state);
         } catch (error) {
             // A result that cannot be retained is not a recoverable success.
-            outcome = {error: unexpectedError(error)};
+            outcome = {error: this.ownership?.signal.aborted ? this.ownership.signal.reason : unexpectedError(error)};
             state.status = "failed";
         }
         this.publishTurnState(state);
@@ -560,7 +596,18 @@ export class PiSession {
     async prompt(params, requestSignal) {
         if (this.busy)
             throw adapterError("session_busy");
-        return this.startTurn(convertPromptContent(params.prompt), { requestSignal });
+        const converted = convertPromptContent(params.prompt);
+        const copy = this.pi[Symbol.for("zepi.pi.commands")]?.runCopy?.(converted.text, converted.images,
+            AbortSignal.any([requestSignal, this.lifecycleController.signal]));
+        if (copy) {
+            this.configReserved = true;
+            try {
+                return { stopReason: await copy };
+            } finally {
+                this.configReserved = false;
+            }
+        }
+        return this.startTurn(converted, { requestSignal });
     }
     /** Open the session's single turn slot and run one pi prompt through the full turn
      *  machinery (turn boundary, cancellation, settlement, usage). Admission is the caller's
@@ -614,6 +661,7 @@ export class PiSession {
         }
         this.runTurnTask(turn, (async () => {
             turn.releaseBoundary = await this.mcpBridge.acquireTurnBoundary();
+            this.ownership?.check();
             if (turn.controller.signal.aborted) {
                 try {
                     if (turn.cleanup)
@@ -659,6 +707,7 @@ export class PiSession {
         return run;
     }
     async performSteer(params) {
+        this.ownership?.check();
         if (this.closing || this.disposed)
             throw adapterError("session_terminated");
         const turn = this.activeTurn;

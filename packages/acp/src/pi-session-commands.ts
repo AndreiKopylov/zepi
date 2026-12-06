@@ -1,10 +1,11 @@
-import {appendZepiEntry} from './session-persistence.ts';
+import {persistSession} from './session-persistence.ts';
 import {existsSync} from "node:fs";
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from "node:fs/promises";
-import {join, resolve} from "node:path";
+import {mkdir, mkdtemp, readFile, rename, rm, stat, writeFile} from "node:fs/promises";
+import {basename, join, resolve} from "node:path";
 import {SessionManager, type AgentSession, type ExtensionUIContext} from "@earendil-works/pi-coding-agent";
-import type {AgentContext} from "@agentclientprotocol/sdk";
+import type {AgentContext, ContentBlock} from "@agentclientprotocol/sdk";
 import {nativeUiAction} from "./native-ui.ts";
+import {TURN_RECORD} from '../adapter/src/turn-state.js';
 
 /** A copied transcript retains evidence, but never claims ownership of live children. */
 async function detachHistoricalAgents(path: string, parentSession: string | undefined) {
@@ -52,6 +53,91 @@ function validateImport(source: string) {
   }
 }
 
+function userMessages(manager: SessionManager) {
+  return manager.getBranch().flatMap(entry => entry.type === 'message' && entry.message.role === 'user'
+    ? [{id:entry.id, parentId:entry.parentId, text:typeof entry.message.content === 'string' ? entry.message.content :
+      entry.message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')}]
+    : []);
+}
+
+export async function copyThreadHistory(source: string, directory: string, messageId: string | null | undefined,
+    signal?: AbortSignal, pi?: AgentSession, checkSource: () => void = () => {}, sourceTitle?: string) {
+  signal?.throwIfAborted();
+  const temporary = await mkdtemp(join(directory, '.session-copy-'));
+  try {
+    const snapshot = join(temporary, 'source.jsonl');
+    let manager = pi?.sessionManager;
+    if (!manager) {
+      const journal = await readFile(source, 'utf8');
+      validateImport(journal);
+      await writeFile(snapshot, journal, {mode:0o600});
+      manager = SessionManager.open(snapshot, temporary);
+    }
+    const users = userMessages(manager);
+    if (messageId === null) {
+      if (!users.length) throw new Error('No user messages to fork yet.');
+      const labels = new Map(users.map(entry => [`${entry.id} · ${entry.text.replace(/\s+/g,' ').slice(0,100)}`, entry.id]));
+      const selected = await pi?.extensionRunner.createContext().ui.select('Fork before a user message', [...labels.keys()], {signal});
+      if (!selected) return;
+      messageId = labels.get(selected) ?? null;
+    }
+    const target = messageId === undefined ? undefined : users.find(entry => entry.id === messageId);
+    if (messageId !== undefined && !target) throw new Error('User message is not in the current conversation branch.');
+    let leaf = target ? target.parentId : manager.getLeafId();
+    if (target) {
+      // The ACP turn starts before the first user message and its system setup.
+      const boundary = (leaf ? manager.getBranch(leaf) : []).findLast(entry =>
+        (entry.type === 'message' && entry.message.role !== 'system') ||
+        (entry.type === 'custom' && entry.customType === TURN_RECORD));
+      if (boundary?.type === 'custom' && (boundary.data as {status?: string} | undefined)?.status === 'running') {
+        leaf = boundary.parentId;
+      }
+    }
+    let draft = target?.text;
+    if (target) {
+      for (const entry of manager.getEntries().toReversed()) {
+        if (entry.type !== 'custom' || entry.customType !== 'zepi.prompt.v1') continue;
+        const data = entry.data as {messageId?:string; prompt?:ContentBlock[]} | undefined;
+        if (data?.messageId !== target.id || !Array.isArray(data.prompt)) continue;
+        draft = data.prompt.flatMap(block => block?.type === 'text' ? [block.text] : []).join('\n');
+        break;
+      }
+    }
+    if (!target && !leaf) throw new Error('Nothing to clone yet.');
+    const selected = target?.id ?? leaf;
+    if (pi && selected && (await pi.extensionRunner.emit({type:'session_before_fork',entryId:selected,position:target ? 'before' : 'at'}))?.cancel) return;
+    signal?.throwIfAborted();
+    checkSource();
+    if (pi) {
+      if (!selected || !manager.getBranch().some(entry => entry.id === selected)) throw new Error('The active conversation branch changed.');
+      pi.exportToJsonl(snapshot);
+    }
+    const copy = leaf ? SessionManager.open(snapshot, temporary) : SessionManager.create(manager.getCwd(), temporary);
+    const path = leaf ? copy.createBranchedSession(leaf) : copy.getSessionFile();
+    if (!path) throw new Error('pi did not create a session journal.');
+    persistSession(copy);
+    await detachHistoricalAgents(path, source);
+    const created = SessionManager.open(path, temporary);
+    const label = sourceTitle?.trim() || manager.getSessionName() || users[0]?.text.replace(/\s+/g,' ').trim().slice(0,80) || 'Task';
+    const title = `${target ? 'Fork' : 'Clone'} · ${label.replace(/[\r\n]+/g, ' ')}`;
+    created.appendSessionInfo(title);
+    signal?.throwIfAborted();
+    await rename(path, join(directory, basename(path)));
+    return {id:created.getSessionId(), title, draft};
+  } finally { await rm(temporary,{recursive:true,force:true}); }
+}
+
+export async function sessionCopyCommand(pi: AgentSession, client: AgentContext, name: string, argument: string, signal: AbortSignal) {
+  if (name === 'clone' && argument) throw new Error('Usage: /clone (no arguments).');
+  const manager = pi.sessionManager, journal = manager.getSessionFile();
+  if (!journal || !existsSync(journal)) throw new Error('Session journal is missing on disk. This task cannot be forked or cloned.');
+  const copy = await copyThreadHistory(journal, manager.getSessionDir(), name === 'fork' ? argument || null : undefined, signal, pi);
+  if (!copy) return 'cancelled';
+  try {await nativeUiAction(client, pi.sessionId, 'open_session', copy, signal);}
+  catch {throw new Error(`Created task ${copy.id}, but navigation was interrupted. Use /resume ${copy.id} to open it.`);}
+  return 'end_turn';
+}
+
 export async function sessionCommand(pi: AgentSession, client: AgentContext, ui: ExtensionUIContext | undefined,
   name: string, argument: string, signal?: AbortSignal) {
   const manager = pi.sessionManager, directory = manager.getSessionDir(), cwd = manager.getCwd();
@@ -87,77 +173,35 @@ export async function sessionCommand(pi: AgentSession, client: AgentContext, ui:
     await open(target.id, target.name);
     return `Opening task ${target.name || target.id}.`;
   }
-  let leaf = manager.getLeafId(), draft: string | undefined;
-  if (name === 'clone' && argument) throw new Error('Usage: /clone (no arguments).');
-  // A terminated or cleaned-up task keeps its thread entry but loses its journal.
-  const journal = manager.getSessionFile();
-  if ((name === 'fork' || name === 'clone') && (!journal || !existsSync(journal))) {
-    return `Session journal is missing on disk: ${journal ?? 'unknown path'}. This task's history cannot be forked or cloned.`;
-  }
-  if (name === 'fork') {
-    const users = manager.getEntries().filter(entry => entry.type === 'message' && entry.message.role === 'user');
-    const text = (entry: typeof users[number]) => entry.type !== 'message' || entry.message.role !== 'user' ? '' : typeof entry.message.content === 'string' ? entry.message.content :
-      entry.message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
-    const label = (entry: typeof users[number]) => `${entry.id} · ${text(entry).replace(/\s+/g,' ').slice(0,100)}`;
-    if (!users.length) return 'No user messages to fork yet.';
-    const selected = argument || await ui?.select('Fork before a user message', users.map(label));
-    if (!selected) return 'Fork cancelled.';
-    const target = users.find(entry => entry.id === selected || label(entry) === selected);
-    if (!target) throw new Error('User message not found. Use /fork to select one.');
-    if ((await pi.extensionRunner.emit({type:'session_before_fork',entryId:target.id,position:'before'}))?.cancel) return 'Fork cancelled by extension.';
-    leaf = target.parentId; draft = text(target);
-  } else if (name === 'clone') {
-    if (!leaf) return 'Nothing to clone yet.';
-    if ((await pi.extensionRunner.emit({type:'session_before_fork',entryId:leaf,position:'at'}))?.cancel) return 'Clone cancelled by extension.';
-  }
   const requested = /^(["'])([\s\S]*)\1$/.exec(argument)?.[2] ?? argument;
-  if (name === 'import' && !requested) throw new Error('Usage: /import <path.jsonl>.');
-  if (name === 'import' && !await ui?.confirm('Import pi session?', `Open ${requested} as a new task in ${cwd}? The original file is preserved.`)) return 'Import cancelled.';
+  if (!requested) throw new Error('Usage: /import <path.jsonl>.');
+  if (!await ui?.confirm('Import pi session?', `Open ${requested} as a new task in ${cwd}? The original file is preserved.`)) return 'Import cancelled.';
   signal?.throwIfAborted();
   await mkdir(directory, {recursive:true});
   const temporary = await mkdtemp(join(directory,'.session-copy-'));
   let createdPath: string | undefined, opened = false;
   try {
     const snapshot = join(temporary,'source.jsonl');
-    if (name === 'import') {
-      const sourcePath = resolve(cwd, requested);
-      const info = await stat(sourcePath);
-      if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error('Import requires a JSONL file no larger than 32 MB.');
-      if (/\.html?$/i.test(sourcePath)) throw new Error('Import accepts pi JSONL journals (.jsonl), not HTML exports. Run /export <path>.jsonl in the source task first.');
-      const source = await readFile(sourcePath,'utf8');
-      if (Buffer.byteLength(source) > 32 * 1024 * 1024) throw new Error('Import exceeds 32 MB.');
-      validateImport(source);
-      if ((await pi.extensionRunner.emit({type:'session_before_switch',reason:'resume',targetSessionFile:sourcePath}))?.cancel) return 'Import cancelled by extension.';
-      await writeFile(snapshot,source,{mode:0o600});
-      createdPath = SessionManager.forkFrom(snapshot,cwd,directory).getSessionFile();
-    } else {
-      pi.exportToJsonl(snapshot);
-      // Forking before the first user message leaves leaf at the session header:
-      // the branch is empty and pi defers the journal, so materialize it via create().
-      const copy0 = SessionManager.open(snapshot,directory);
-      if (leaf && leaf !== copy0.getEntries()[0]?.id) {
-        const copy = copy0;
-        createdPath = copy.createBranchedSession(leaf);
-        // pi defers journals for branches without entries; materialize or detach below ENOENTs.
-        if (createdPath && !existsSync(createdPath)) appendZepiEntry(copy, 'zepi.command.v1', {command: '/' + name, output: 'Forked before the first message.', status: 'completed'});
-      } else {
-        const copy = SessionManager.create(cwd,directory);
-        // An empty fork must still have a journal discoverable by session/load.
-        appendZepiEntry(copy,'zepi.command.v1',{command:'/fork',output:'Forked before the first message.',status:'completed'});
-        createdPath = copy.getSessionFile();
-      }
-    }
+    const sourcePath = resolve(cwd, requested);
+    const info = await stat(sourcePath);
+    if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error('Import requires a JSONL file no larger than 32 MB.');
+    if (/\.html?$/i.test(sourcePath)) throw new Error('Import accepts pi JSONL journals (.jsonl), not HTML exports. Run /export <path>.jsonl in the source task first.');
+    const source = await readFile(sourcePath,'utf8');
+    if (Buffer.byteLength(source) > 32 * 1024 * 1024) throw new Error('Import exceeds 32 MB.');
+    validateImport(source);
+    if ((await pi.extensionRunner.emit({type:'session_before_switch',reason:'resume',targetSessionFile:sourcePath}))?.cancel) return 'Import cancelled.';
+    await writeFile(snapshot,source,{mode:0o600});
+    createdPath = SessionManager.forkFrom(snapshot,cwd,directory).getSessionFile();
     signal?.throwIfAborted();
     if (!createdPath) throw new Error('pi did not create a session journal.');
-    await detachHistoricalAgents(createdPath, name === 'import' ? resolve(cwd,requested) : manager.getSessionFile());
+    await detachHistoricalAgents(createdPath, sourcePath);
     const created = SessionManager.open(createdPath,directory);
-    const id = created.getSessionId(), title = `${name === 'import' ? 'Imported' : name === 'fork' ? 'Fork' : 'Clone'} · ${pi.sessionName || 'Task'}`;
+    const id = created.getSessionId(), title = `Imported · ${pi.sessionName || 'Task'}`;
     created.appendSessionInfo(title);
     // Once navigation is sent, a timeout cannot prove that the client did not load it.
-    // Retain the journal so a cancelled/failed UI request remains recoverable.
     signal?.throwIfAborted();
     opened = true;
-    try {await open(id,title,draft);}
+    try {await open(id,title);}
     catch {throw new Error(`Created task ${id}, but navigation was interrupted. Use /resume ${id} to open it.`);}
     return `Opening ${title} (${id}).`;
   } finally {
@@ -165,7 +209,6 @@ export async function sessionCommand(pi: AgentSession, client: AgentContext, ui:
     await rm(temporary,{recursive:true,force:true});
   }
 }
-
 export async function treeCommand(pi: AgentSession, ui: ExtensionUIContext | undefined, argument: string, signal?: AbortSignal) {
   const manager=pi.sessionManager;
   const depths=new Map<string,number>();

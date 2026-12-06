@@ -1,26 +1,19 @@
 use auto_update::{AutoUpdater, release_notes_url};
 use db::kvp::Dismissable;
-use editor::{Editor, MultiBuffer};
 use gpui::{
-    App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, TaskExt, Window, actions,
-    prelude::*,
+    App, DismissEvent, EventEmitter, FocusHandle, Focusable, TaskExt, Window, actions, prelude::*,
 };
-use markdown_preview::markdown_preview_view::{MarkdownPreviewMode, MarkdownPreviewView};
 use project::DisableAiSettings;
-use release_channel::{AppVersion, ReleaseChannel};
+use release_channel::ReleaseChannel;
 use semver::Version;
-use serde::Deserialize;
 use settings::Settings as _;
-use smol::io::AsyncReadExt;
 use ui::{AnnouncementToast, DeltaIllustration, ListBulletItem, prelude::*};
-use util::{ResultExt as _, maybe};
 use workspace::{
     Workspace,
     notifications::{
         Notification, NotificationId, SuppressEvent, show_app_notification,
         simple_message_notification::MessageNotification,
     },
-    workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
 use zed_actions::ShowUpdateNotification;
 
@@ -35,8 +28,8 @@ actions!(
 pub fn init(cx: &mut App) {
     notify_if_app_was_updated(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
-        workspace.register_action(|workspace, _: &ViewReleaseNotesLocally, window, cx| {
-            view_release_notes_locally(workspace, window, cx);
+        workspace.register_action(|_, _: &ViewReleaseNotesLocally, _, cx| {
+            view_release_notes_locally(cx);
         });
 
         if matches!(
@@ -51,51 +44,11 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-#[derive(Deserialize)]
-struct ReleaseNotesBody {
-    title: String,
-    release_notes: String,
-}
-
-fn notify_release_notes_failed_to_show(
-    workspace: &mut Workspace,
-    _window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let url = release_notes_url(cx);
-
-    struct ReleaseNotesError {
-        url: Option<String>,
-    }
-
-    impl WorkspaceError for ReleaseNotesError {
-        fn primary_message(&self) -> SharedString {
-            "Couldn't load release notes".into()
-        }
-        fn severity(&self) -> ErrorSeverity {
-            ErrorSeverity::Error
-        }
-        fn primary_action(&self) -> ErrorAction {
-            self.url
-                .clone()
-                .map(|url| ErrorAction::link("View in Browser", url))
-                .unwrap_or_else(ErrorAction::dismiss)
-        }
-    }
-
-    workspace.show_error(ReleaseNotesError { url }, cx);
-}
-
-fn view_release_notes_locally(
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
+fn view_release_notes_locally(cx: &mut App) {
     // Zepi release notes live on GitHub, not zed.dev; open them for every channel.
     if let Some(url) = release_notes_url(cx) {
         cx.open_url(&url);
     }
-    return;
 }
 
 #[derive(Clone)]
@@ -240,11 +193,9 @@ fn show_update_notification(cx: &mut App) {
                 cx.new(|cx| {
                     MessageNotification::new(format!("Updated to {app_name} {}", version), cx)
                         .primary_message("View Release Notes")
-                        .primary_on_click(move |window, cx| {
+                        .primary_on_click(move |_, cx| {
                             if let Some(workspace) = workspace_handle.upgrade() {
-                                workspace.update(cx, |workspace, cx| {
-                                    crate::view_release_notes_locally(workspace, window, cx);
-                                })
+                                workspace.update(cx, |_, cx| view_release_notes_locally(cx));
                             }
                             cx.emit(DismissEvent);
                         })

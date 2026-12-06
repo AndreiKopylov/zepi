@@ -167,7 +167,7 @@ pub fn palette(cx: &App) -> Option<Arc<PiPalette>> {
     palette
 }
 
-/// GUI knobs live in Zed settings under "zepi", next to the officeViewer knobs.
+/// Reads numbers from `zepi.agent` in Zed settings.
 fn zed_knob_f(key: &str) -> Option<f32> {
     use std::sync::Mutex;
     // Caches the whole "zepi" object: several knobs read it, a per-value cache would mix them up.
@@ -198,17 +198,17 @@ fn zed_knob_f(key: &str) -> Option<f32> {
         .map(|v| v as f32)
 }
 
-/// Thread markdown line spacing; override via "zepi": {"threadLineHeight": ...} in Zed settings.
+/// Thread markdown line spacing from `zepi.agent.threadLineHeight`.
 pub fn thread_line_height() -> f32 {
     zed_knob_f("threadLineHeight").unwrap_or(1.5)
 }
 
-/// Composer auto-height cap in lines; override via "zepi": {"composerMaxLines": ...}.
+/// Composer auto-height cap from `zepi.agent.composer.maxLines`.
 pub fn composer_max_lines() -> usize {
     (zed_knob_f("composer.maxLines").unwrap_or(12.0) as usize).clamp(1, 100)
 }
 
-/// Initial composer height in lines; override via "zepi": {"composerMinLines": ...}.
+/// Initial composer height from `zepi.agent.composer.minLines`.
 pub fn composer_min_lines() -> usize {
     (zed_knob_f("composer.minLines").unwrap_or(5.0) as usize).clamp(1, 100)
 }

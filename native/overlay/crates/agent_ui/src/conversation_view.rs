@@ -1244,7 +1244,7 @@ impl ConversationView {
         cx.emit(StateChange);
         cx.emit(AcpServerViewEvent::ActiveThreadChanged);
         if matches!(&self.server_state, ServerState::Connected(_)) {
-            cx.emit(RootThreadUpdated);
+            self.emit_root_thread_updated(cx);
         }
         cx.notify();
     }
@@ -1836,7 +1836,7 @@ impl ConversationView {
                     if let Some(thread) = thread.upgrade() {
                         this.zepi_observe_task(&thread, window, cx);
                     }
-                    cx.emit(RootThreadUpdated);
+                    this.emit_root_thread_updated(cx);
                     cx.notify();
                 }
             }),
@@ -2131,7 +2131,7 @@ impl ConversationView {
                 // Defer panel mutation until this conversation's event borrow is released.
                 window.defer(cx, move |window, cx| {
                     panel.update(cx, |panel, cx| {
-                        if let Some(id) = target { panel.zepi_open_session(id, title, draft, window, cx); }
+                        if let Some(id) = target { panel.zepi_open_session(id, title, draft, None, window, cx); }
                         else { panel.zepi_new_thread(window, cx); }
                     });
                 });
@@ -2268,7 +2268,7 @@ impl ConversationView {
         let is_subagent = thread.read(cx).parent_session_id().is_some();
         if !is_subagent && affects_thread_metadata(event) {
             self.zepi_observe_task(thread, window, cx);
-            cx.emit(RootThreadUpdated);
+            self.emit_root_thread_updated(cx);
         }
         match event {
             AcpThreadEvent::ZepiUiAction(request) => {
@@ -2676,6 +2676,19 @@ impl ConversationView {
         cx.notify();
     }
 
+    fn emit_root_thread_updated(&self, cx: &mut Context<Self>) {
+        if self.agent.agent_id().as_ref() == "zepi-pi"
+            && self.root_thread(cx).is_some_and(|thread| {
+                let thread = thread.read(cx);
+                thread.is_draft_thread()
+                    && !thread.draft_prompt().is_some_and(crate::draft_prompt_store::blocks_have_user_content)
+            })
+        {
+            return;
+        }
+        cx.emit(RootThreadUpdated);
+    }
+
     fn schedule_draft_prompt_persist(&mut self, cx: &mut Context<Self>) {
         let thread_id = self.thread_id;
         self.draft_prompt_persist_task = Some(cx.spawn(async move |this, cx| {
@@ -2692,6 +2705,26 @@ impl ConversationView {
                     .draft_prompt()
                     .map(|p| p.to_vec())
                     .unwrap_or_default();
+                if this.agent.agent_id().as_ref() == "zepi-pi" {
+                    let store = crate::thread_metadata_store::ThreadMetadataStore::global(cx);
+                    if crate::draft_prompt_store::blocks_have_user_content(&snapshot) {
+                        if store.read(cx).entry(thread_id).is_none() {
+                            cx.emit(RootThreadUpdated);
+                        }
+                    } else {
+                        if this.root_thread_view().is_some_and(|view| {
+                            let editor = view.read(cx).message_editor.read(cx);
+                            crate::draft_prompt_store::blocks_have_user_content(&editor.draft_content_blocks_snapshot(cx))
+                        }) {
+                            return None;
+                        }
+                        if store.read(cx).entry(thread_id).is_some_and(|entry| entry.is_draft() && !entry.archived) {
+                            store.update(cx, |store, cx| store.delete(thread_id, cx));
+                            return None;
+                        }
+                        return Some(crate::draft_prompt_store::delete(thread_id, cx));
+                    }
+                }
                 Some(if snapshot.is_empty() {
                     crate::draft_prompt_store::delete(thread_id, cx)
                 } else {
@@ -6108,6 +6141,33 @@ pub(crate) mod tests {
             assert_eq!(view.message_editor.read(cx).text(cx), "");
             assert_eq!(view.thread.read(cx).entries().len(), 2);
         });
+    }
+
+    #[gpui::test]
+    async fn test_pi_draft_has_metadata_only_while_it_has_content(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_agent_id(AgentId::new("zepi-pi"));
+        let (view, cx) = setup_conversation_view(StubAgentServer::zepi(connection), cx).await;
+        let thread_id = view.read_with(cx, |view, _| view.thread_id);
+        let has_metadata = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ThreadMetadataStore::global(cx).read(cx).entry(thread_id).is_some())
+        };
+        assert!(!has_metadata(cx));
+
+        let editor = message_editor(&view, cx);
+        editor.update_in(cx, |editor, window, cx| editor.set_text("unsent text", window, cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(DRAFT_PROMPT_PERSIST_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(has_metadata(cx));
+        assert!(cx.update(|_, cx| crate::draft_prompt_store::read(thread_id, cx).is_some()));
+
+        editor.update_in(cx, |editor, window, cx| editor.set_text("", window, cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(DRAFT_PROMPT_PERSIST_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(!has_metadata(cx));
+        assert!(cx.update(|_, cx| crate::draft_prompt_store::read(thread_id, cx).is_none()));
     }
 
     #[gpui::test]
@@ -13352,6 +13412,54 @@ pub(crate) mod tests {
             view.scroll_to_user_message_index(Some(2), cx);
             let scroll_top = view.list_state.logical_scroll_top();
             assert_eq!(scroll_top.item_ix, 2);
+        });
+
+        let view = active_thread(&conversation_view, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.message_editor.update(cx, |editor, cx| {
+                editor.set_text("Unsent draft", window, cx);
+            });
+            let first = view.thread.read(cx).entries()[0]
+                .user_message()
+                .unwrap()
+                .content
+                .source_version();
+            view.jump_to_chat_prompt(2, first, cx);
+            assert!(!view.chat_prompt_is_highlighted(2, first));
+            view.jump_to_chat_prompt(0, first, cx);
+            let top = view.list_state.logical_scroll_top();
+            assert_eq!(top.item_ix, 0);
+            assert_eq!(top.offset_in_item, px(0.));
+            assert!(view.chat_prompt_is_highlighted(0, first));
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        let second = view.update(cx, |view, cx| {
+            let viewport = view.list_state.viewport_bounds();
+            let bounds = view
+                .list_state
+                .bounds_for_item(2)
+                .expect("second prompt layout");
+            assert!(bounds.top() > viewport.top() && bounds.bottom() <= viewport.bottom());
+            let top = view.list_state.logical_scroll_top();
+            let second = view.thread.read(cx).entries()[2]
+                .user_message()
+                .unwrap()
+                .content
+                .source_version();
+            view.jump_to_chat_prompt(2, second, cx);
+            assert_eq!(view.list_state.logical_scroll_top(), top);
+            assert!(view.chat_prompt_is_highlighted(2, second));
+            second
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(!view.chat_prompt_is_highlighted(2, second));
+            assert_eq!(view.thread.read(cx).entries().len(), 4);
+            assert_eq!(view.message_editor.read(cx).text(cx), "Unsent draft");
         });
     }
 

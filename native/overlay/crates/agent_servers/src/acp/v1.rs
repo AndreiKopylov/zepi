@@ -1415,6 +1415,28 @@ fn meta_terminal_auth_task(
 }
 
 impl AgentConnection for AcpConnection {
+    fn zepi_copy_session(
+        &self,
+        session_id: acp_v2::SessionId,
+        cwd: PathBuf,
+        message_id: Option<String>,
+        pick_message: bool,
+        source_title: Option<SharedString>,
+        cx: &mut App,
+    ) -> Task<Result<Option<acp_thread::ZepiCopiedSession>>> {
+        let conn = self.connection.clone();
+        cx.foreground_executor().spawn(async move {
+            let response = conn.send_request(ZepiCopySession {
+                session_id: acp::SessionId::new(session_id.0),
+                cwd,
+                message_id,
+                pick_message,
+                source_title,
+            }).block_task().await?;
+            Ok(response.copy)
+        })
+    }
+
 fn zepi_delivery_status(&self, session_id: acp_v2::SessionId, ids: Vec<String>, cx: &mut App) -> Task<Result<serde_json::Value>> {
         let conn = self.connection.clone();
         cx.foreground_executor().spawn(async move {
@@ -11272,6 +11294,24 @@ fn handle_zepi_file_query(
         }).await;
         respond_result(responder, result);
     }).detach();
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, agent_client_protocol::JsonRpcRequest)]
+#[request(method = "_zepi/session/copy", response = ZepiCopySessionResponse)]
+#[serde(rename_all = "camelCase")]
+struct ZepiCopySession {
+    session_id: acp::SessionId,
+    cwd: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    pick_message: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_title: Option<SharedString>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, agent_client_protocol::JsonRpcResponse)]
+struct ZepiCopySessionResponse {
+    copy: Option<acp_thread::ZepiCopiedSession>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, agent_client_protocol::JsonRpcRequest)]

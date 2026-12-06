@@ -49,7 +49,7 @@ use crate::{
     AgentDiffPane, ConversationView, CopyThreadToClipboard, Follow, LoadThreadFromClipboard,
     NewTerminalThread, NewThread, OpenActiveThreadAsMarkdown, OpenAgentDiff, RenameSelectedThread,
     ResetFastModeWarnings, ShowAllSidebarThreadMetadata,
-    ShowThreadMetadata, ToggleNewThreadMenu, ToggleOptionsMenu,
+    ShowThreadMetadata, ToggleChatMinimap, ToggleNewThreadMenu, ToggleOptionsMenu,
     conversation_view::{
         AcpThreadViewEvent, RootThreadUpdated, ThreadView, reset_fast_mode_warnings,
     },
@@ -513,6 +513,9 @@ pub fn init(cx: &mut App) {
                             panel.toggle_options_menu(&ToggleOptionsMenu, window, cx);
                         });
                     }
+                })
+                .register_action(|_workspace, _: &ToggleChatMinimap, _window, cx| {
+                    ThreadView::toggle_chat_minimap(cx);
                 })
                 .register_action(|workspace, _: &ToggleNewThreadMenu, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
@@ -3923,7 +3926,7 @@ impl AgentPanel {
         .detach_and_log_err(cx);
     }
 
-    fn show_deferred_toast(
+    pub(crate) fn show_deferred_toast(
         workspace: &WeakEntity<workspace::Workspace>,
         message: &'static str,
         cx: &mut App,
@@ -4153,7 +4156,53 @@ impl AgentPanel {
         self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
     }
 
-    pub(crate) fn zepi_open_session(&mut self, session_id: acp_v2::SessionId, title: Option<SharedString>, draft: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn zepi_copy_thread(
+        &mut self,
+        session_id: acp_v2::SessionId,
+        work_dirs: PathList,
+        message_id: Option<String>,
+        pick_message: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cwd) = work_dirs.ordered_paths().next().cloned() else {
+            Self::show_deferred_toast(&self.workspace, "Thread has no working directory", cx);
+            return;
+        };
+        let agent = Agent::Custom { id: "zepi-pi".into() };
+        let server = agent.server(self.fs.clone(), self.thread_store.clone());
+        let connect = self.connection_store.update(cx, |store, cx| {
+            store.request_connection(agent, server, cx).read(cx).wait_for_connection()
+        });
+        let source_title = ThreadMetadataStore::global(cx)
+            .read(cx)
+            .entry_by_session(&session_id)
+            .and_then(|metadata| metadata.title());
+        let label = if pick_message || message_id.is_some() { "Fork from Here" } else { "Clone Thread" };
+        cx.spawn_in(window, async move |this, cx| {
+            let result: Result<_> = async {
+                let connection = connect.await?.connection;
+                cx.update(|_, cx| connection.zepi_copy_session(session_id, cwd, message_id, pick_message, source_title, cx))?.await
+            }.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Some(copy)) => this.zepi_open_session(copy.id, Some(copy.title), copy.draft, Some(work_dirs), window, cx),
+                Ok(None) => Self::show_deferred_toast(&this.workspace, "Thread copy cancelled", cx),
+                Err(error) => {
+                    if let Some(workspace) = this.workspace.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            struct SessionCopyToast;
+                            workspace.show_toast(workspace::Toast::new(
+                                workspace::notifications::NotificationId::unique::<SessionCopyToast>(),
+                                format!("{label}: {error}"),
+                            ).autohide(), cx);
+                        });
+                    }
+                }
+            }).ok();
+        }).detach();
+    }
+
+    pub(crate) fn zepi_open_session(&mut self, session_id: acp_v2::SessionId, title: Option<SharedString>, draft: Option<String>, work_dirs: Option<PathList>, window: &mut Window, cx: &mut Context<Self>) {
         if self.zepi_route_task(None, Some(&session_id), true, cx) { return; }
         let agent = Agent::Custom { id: "zepi-pi".into() };
         let existing = ThreadMetadataStore::try_global(cx).and_then(|store| store.read(cx).entry_by_session(&session_id).map(|entry| entry.thread_id));
@@ -4164,7 +4213,7 @@ impl AgentPanel {
             let initial_content = draft.map(|text| AgentInitialContent::ContentBlock {
                 blocks: vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(text))], auto_submit: false,
             });
-            let thread = self.create_agent_thread_with_server_for_external_session(agent, None, session_id, None, title, initial_content, AgentThreadSource::AgentPanel, window, cx);
+            let thread = self.create_agent_thread_with_server_for_external_session(agent, None, session_id, work_dirs, title, initial_content, AgentThreadSource::AgentPanel, window, cx);
             self.set_base_view(thread.into(), true, window, cx);
         }
         self.serialize(cx);
@@ -5867,6 +5916,11 @@ impl AgentPanel {
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
         let workspace = self.workspace.clone();
+        let chat_navigation_thread = self
+            .visible_conversation_view()
+            .and_then(|view| view.read(cx).active_thread())
+            .filter(|thread| thread.read(cx).supports_chat_navigation())
+            .cloned();
 
         PopoverMenu::new("agent-options-menu")
             .trigger_with_tooltip(
@@ -5931,8 +5985,28 @@ impl AgentPanel {
 
                         menu = menu
                             .action("Settings", Box::new(OpenSettings))
-                            .separator()
                             .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
+                        if let Some(thread) = &chat_navigation_thread {
+                            let has_marks = thread.read(cx).has_chat_bookmarks(cx);
+                            let thread = thread.downgrade();
+                            menu = menu
+                                .separator()
+                                .action(
+                                    ThreadView::chat_minimap_menu_label(cx),
+                                    Box::new(ToggleChatMinimap),
+                                )
+                                .item(
+                                    ContextMenuEntry::new("Remove All Selection Marks")
+                                        .disabled(!has_marks)
+                                        .handler(move |window, cx| {
+                                            thread
+                                                .update(cx, |view, cx| {
+                                                    view.confirm_remove_chat_bookmarks(window, cx);
+                                                })
+                                                .ok();
+                                        }),
+                                );
+                        }
 
                         let auth_status = conversation_view
                             .as_ref()
@@ -6045,6 +6119,11 @@ impl AgentPanel {
             )
     }
 
+    fn render_chat_navigation(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let thread = self.visible_conversation_view()?.read(cx).active_thread()?;
+        ThreadView::render_chat_navigation_button(thread, cx)
+    }
+
     fn render_zepi_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .h(Tab::container_height(cx))
@@ -6076,6 +6155,7 @@ impl AgentPanel {
                     .tooltip(Tooltip::text("New Thread"))
                     .on_click(cx.listener(|this, _, window, cx| this.zepi_new_thread(window, cx))),
             )
+            .children(self.render_chat_navigation(cx))
             .child(self.render_panel_options_menu(window, cx))
     }
 
@@ -6445,6 +6525,7 @@ impl AgentPanel {
                         .gap_1()
                         .children(sandbox_status)
                         .when(can_create_entries, |this| this.child(new_thread_menu))
+                        .when(zepi_agent_only, |this| this.children(self.render_chat_navigation(cx)))
                         .child(full_screen_button)
                         .child(self.render_panel_options_menu(window, cx)),
                 )
@@ -13599,7 +13680,7 @@ mod tests {
             cx.observe(&panel, move |_, _, _| notifications.set(notifications.get() + 1))
         });
         panel.update_in(cx, |panel, window, cx| {
-            panel.zepi_open_session(session_id, None, Some("Do not overwrite".into()), window, cx);
+            panel.zepi_open_session(session_id, None, Some("Do not overwrite".into()), None, window, cx);
         });
         cx.run_until_parked();
         assert!(notifications.get() > 0, "resuming an in-memory task must repaint the panel");

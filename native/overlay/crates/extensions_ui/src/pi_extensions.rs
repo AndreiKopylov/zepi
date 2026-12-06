@@ -123,14 +123,16 @@ impl ExtensionsPage {
         match self.source {
             ExtensionSource::Editor => self.pi.editor_query = self.query_editor.read(cx).text(cx),
             ExtensionSource::Pi => self.pi.query = self.query_editor.read(cx).text(cx),
-            _ => {}
         }
         self.pi.search_generation += 1;
         self.pi.search_task = None;
         self.pi.searching = false;
         self.extension_fetch_task = None;
         self.source = source;
-        let query = match source { ExtensionSource::Editor => self.pi.editor_query.clone(), ExtensionSource::Pi => self.pi.query.clone(), _ => String::new() };
+        let query = match source {
+            ExtensionSource::Editor => self.pi.editor_query.clone(),
+            ExtensionSource::Pi => self.pi.query.clone(),
+        };
         self.query_editor.update(cx, |editor, cx| {
             editor.set_placeholder_text(if source == ExtensionSource::Pi { "Search pi plugins..." } else { "Search extensions..." }, window, cx);
             editor.set_text(query, window, cx);
@@ -185,7 +187,7 @@ impl ExtensionsPage {
         let task = cx.background_spawn(async move { run_pi_request(request) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this.pi.busy = false;
                 match result {
                     Ok(data) => {

@@ -6,12 +6,15 @@ use project_panel::ProjectPanel;
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Toast, Workspace, notifications::NotificationId};
 
+mod office_file;
 mod sheet_formula;
 pub mod sheet_raster;
 pub mod sheet_viewer;
 pub mod slides_viewer;
 pub mod html_doc;
 mod word_viewer;
+
+pub(crate) use office_file::disk_stamp;
 
 actions!(zepi, [FocusComposer, Submit]);
 
@@ -178,20 +181,6 @@ pub(crate) fn crop_office_region(
         .write_to(&mut png, image::ImageFormat::Png)
         .ok()?;
     Some(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner()))
-}
-
-/// Cheap identity of a file on disk: modification time in nanoseconds plus size.
-/// The viewers poll it because worktree watch events are missed when a writer
-/// replaces the file (python-pptx and Office save by rename-over).
-pub(crate) fn disk_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    let modified = metadata
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_nanos() as u64;
-    Some((modified, metadata.len()))
 }
 
 /// Validates a 1-based `--pages` selection and returns indices in the requested order.

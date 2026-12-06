@@ -1,7 +1,13 @@
 import { ModelRuntime, SessionManager, type CreateAgentSessionOptions, type CreateAgentSessionResult, type NewSessionOptions, type SessionInfo } from "@earendil-works/pi-coding-agent";
 import type { McpServer } from "@agentclientprotocol/sdk";
 import { type McpClientHandle, type McpSessionBinding } from "./mcp-bridge.js";
+export interface SessionOwnership {
+    signal: AbortSignal;
+    check(): void;
+    release(): Promise<void>;
+}
 export interface PiAcpDeps {
+    zepiClaimSession?(sessionId: string): Promise<SessionOwnership>;
     createAgentSession(opts: CreateAgentSessionOptions): Promise<CreateAgentSessionResult>;
     sessions: {
         create(cwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager;

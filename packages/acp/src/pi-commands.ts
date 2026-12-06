@@ -1,4 +1,5 @@
 import {appendZepiEntry} from './session-persistence.ts';
+import {commandOutputUpdate} from '../adapter/src/replay.js';
 import {PI_SHORTCUTS, type createPiShortcuts} from './pi-shortcuts.ts';
 import { methods, type AgentContext, type AvailableCommand, type SessionConfigOption, type SessionUpdate } from "@agentclientprotocol/sdk";
 import { ProjectTrustStore, resolveModelScopeWithDiagnostics, type AgentSession, type SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -8,7 +9,7 @@ import { exportPiSession, piChangelog } from "./pi-command-files.ts";
 import { manageAgentRoles } from "./agent-roles.ts";
 import { nativeUiAction } from "./native-ui.ts";
 import { shareCommand, bugCommand } from "./pi-sharing.ts";
-import { sessionCommand, treeCommand } from "./pi-session-commands.ts";
+import { sessionCommand, sessionCopyCommand, treeCommand } from "./pi-session-commands.ts";
 import { loginPiProvider } from "./pi-auth.ts";
 import {basename, dirname} from 'node:path';
 
@@ -47,6 +48,7 @@ const nativeCommands: AvailableCommand[] = [
 ];
 
 interface CommandContext {
+  readonly supportsCompaction: boolean;
   enqueue(update: SessionUpdate): void;
   drain(): Promise<void>;
   historyUpdates(entries: readonly SessionEntry[]): SessionUpdate[];
@@ -124,6 +126,13 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
   };
   const bridge = {
     get commands() { return catalogue(); },
+    runCopy(text: string, images: unknown[] | undefined, signal: AbortSignal) {
+      if (!nativeUi) return;
+      const match = /^\s*\/(clone|fork)(?:\s+([\s\S]*))?$/.exec(text);
+      if (!match?.[1]) return;
+      if (images?.length) return Promise.reject(new Error('Thread copy commands do not accept attachments.'));
+      return sessionCopyCommand(pi, client, match[1], match[2]?.trim() ?? '', signal);
+    },
     async run(text: string, images: unknown[] | undefined, context: CommandContext): Promise<boolean> {
       activeContext = context;
       extensionFailure = undefined;
@@ -136,9 +145,14 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
       const record = (output: string, status: "completed" | "failed" | "cancelled") => {
         // Custom entries are excluded from the model projection. Local command
         // history survives reload without creating fake user/assistant turns.
-        if (extensionCommandId) appendZepiEntry(pi.sessionManager, "zepi.command.result.v1", {commandId:extensionCommandId, output, status});
-        else appendZepiEntry(pi.sessionManager,PI_COMMAND_RECORD, { command: text.trim(), output, status });
-        context.enqueue({ sessionUpdate: "agent_message_chunk", content: {type: "text", text: output} });
+        if (extensionCommandId) {
+          appendZepiEntry(pi.sessionManager, "zepi.command.result.v1", {commandId:extensionCommandId, output, status});
+          context.enqueue({ sessionUpdate: "agent_message_chunk", content: {type: "text", text: output} });
+        } else {
+          const data = {command: text.trim(), output, status};
+          const entryId = appendZepiEntry(pi.sessionManager, PI_COMMAND_RECORD, data);
+          context.enqueue(commandOutputUpdate(entryId, data, context.supportsCompaction));
+        }
       };
       try {
         signal?.throwIfAborted();
@@ -182,7 +196,7 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
             }
             return true;
           }
-          case "new": case "resume": case "fork": case "clone": case "import":
+          case "new": case "resume": case "import":
             output = await sessionCommand(pi, client, ui, name, argument, signal);
             break;
           case "settings":

@@ -5,7 +5,7 @@ use std::{env, path::{Path, PathBuf}};
 /// Called from main before the application starts threads or resolves resources.
 /// A bundle carries code/resources only; all mutable state lives in user storage.
 /// Product version shown in the About window and by the installer.
-pub const PRODUCT_VERSION: &str = "0.0.14";
+pub const PRODUCT_VERSION: &str = "0.0.15";
 
 // Assign this process to a job with KILL_ON_JOB_CLOSE so the OS terminates
 // leftover children (language servers, agents, terminals) on any exit path.
@@ -134,6 +134,7 @@ pub fn configure() -> Result<Option<PathBuf>> {
                         env::set_var("ZEPI_NODE", node);
                     }
                 }
+                env::set_var("ZEPI_USER_DATA_DIR", &state_root);
                 env::set_var("ZEPI_PI_CONFIG_DIR", &pi_dir);
                 env::set_var("ZEPI_INSTALLED_RUNTIME", "1");
                 let browsers = payload.join("browsers");
@@ -247,35 +248,6 @@ pub fn prepare_settings(directory: &Path) -> Result<()> {
     merge(&mut settings, &defaults);
     merge(&mut settings, &json!({"telemetry":{"metrics":false,"diagnostics":false},"auto_update":false,
         "disable_ai":false,"auto_install_extensions":{"html":false}}));
-    // migrate legacy flat zepi knobs to the grouped agent/office layout (keep user values)
-    if let Some(z) = settings.get_mut("zepi").and_then(|v| v.as_object_mut()) {
-        if let Some(ov) = z.remove("officeViewer").and_then(|v| v.as_object().cloned()) {
-            let o = z.entry("office").or_insert_with(|| json!({})).as_object_mut().unwrap();
-            for (k, v) in ov {
-                match k.as_str() {
-                    "rasterCacheCap" => { o.entry("raster").or_insert_with(|| json!({})).as_object_mut().unwrap().entry("cacheCap").or_insert(v); }
-                    "maxRasterPixels" => { o.entry("raster").or_insert_with(|| json!({})).as_object_mut().unwrap().entry("maxPixels").or_insert(v); }
-                    "slideGap" => { o.entry("pageGap").or_insert(v); }
-                    "sheetFontScale" => { o.entry("sheet").or_insert_with(|| json!({})).as_object_mut().unwrap().entry("fontScale").or_insert(v); }
-                    _ => { o.entry(k).or_insert(v); }
-                }
-            }
-        }
-        let mut moved = Vec::new();
-        for old in ["threadLineHeight", "composerMinLines", "composerMaxLines"] {
-            if let Some(v) = z.remove(old) { moved.push((old, v)); }
-        }
-        if !moved.is_empty() {
-            let a = z.entry("agent").or_insert_with(|| json!({})).as_object_mut().unwrap();
-            for (old, v) in moved {
-                match old {
-                    "composerMinLines" => { a.entry("composer").or_insert_with(|| json!({})).as_object_mut().unwrap().entry("minLines").or_insert(v); }
-                    "composerMaxLines" => { a.entry("composer").or_insert_with(|| json!({})).as_object_mut().unwrap().entry("maxLines").or_insert(v); }
-                    _ => { a.entry(old).or_insert(v); }
-                }
-            }
-        }
-    }
     // zepi knobs: composer height and the office viewers
     merge(&mut settings, &json!({"zepi":{"agent":{"threadLineHeight":1.5,"composer":{"minLines":5,"maxLines":12}},
         "office":{"reloadDebounceMs":600,"raster":{"cacheCap":12,"maxPixels":6000000},"pageGap":14,"zoomStep":10,"sheet":{"fontScale":1.3333}}}}));

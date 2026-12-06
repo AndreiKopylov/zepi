@@ -3928,12 +3928,9 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let load_thread = |agent_panel: Entity<AgentPanel>,
-                           metadata: &ThreadMetadata,
-                           focus: bool,
-                           window: &mut Window,
-                           cx: &mut App| {
-            agent_panel.update(cx, |panel, cx| {
+        let metadata = metadata.clone();
+        Self::with_agent_panel_in_workspace(workspace, focus, window, cx, move |panel, window, cx| {
+            panel.update(cx, |panel, cx| {
                 panel.load_agent_thread(
                     Agent::from(metadata.agent_id.clone()),
                     metadata.thread_id,
@@ -3945,17 +3942,32 @@ impl Sidebar {
                     cx,
                 );
             });
-        };
-
-        let mut existing_panel = None;
-        workspace.update(cx, |workspace, cx| {
-            if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                existing_panel = Some(panel);
-            }
         });
+    }
 
-        if let Some(agent_panel) = existing_panel {
-            load_thread(agent_panel, metadata, focus, window, cx);
+    fn clone_thread_in_workspace(
+        workspace: &Entity<Workspace>,
+        metadata: ThreadMetadata,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(session_id) = metadata.session_id.clone() else { return; };
+        Self::with_agent_panel_in_workspace(workspace, true, window, cx, move |panel, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.zepi_copy_thread(session_id, metadata.folder_paths().clone(), None, false, window, cx);
+            });
+        });
+    }
+
+    fn with_agent_panel_in_workspace(
+        workspace: &Entity<Workspace>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut App,
+        run: impl FnOnce(Entity<AgentPanel>, &mut Window, &mut App) + 'static,
+    ) {
+        let finish = move |panel, workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App| {
+            run(panel, window, cx);
             workspace.update(cx, |workspace, cx| {
                 if focus {
                     workspace.focus_panel::<AgentPanel>(window, cx);
@@ -3963,28 +3975,26 @@ impl Sidebar {
                     workspace.reveal_panel::<AgentPanel>(window, cx);
                 }
             });
+        };
+        if let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
+            finish(panel, workspace, window, cx);
             return;
         }
 
         let workspace = workspace.downgrade();
-        let metadata = metadata.clone();
         let mut async_window_cx = window.to_async(cx);
         cx.spawn(async move |_cx| {
             let panel = AgentPanel::load(workspace.clone(), async_window_cx.clone()).await?;
-
-            workspace.update_in(&mut async_window_cx, |workspace, window, cx| {
-                let panel = workspace.panel::<AgentPanel>(cx).unwrap_or_else(|| {
-                    workspace.add_panel(panel.clone(), window, cx);
-                    panel.clone()
+            let workspace = workspace.upgrade().ok_or_else(|| anyhow::anyhow!("Workspace closed"))?;
+            async_window_cx.update(|window, cx| {
+                let panel = workspace.update(cx, |workspace, cx| {
+                    workspace.panel::<AgentPanel>(cx).unwrap_or_else(|| {
+                        workspace.add_panel(panel.clone(), window, cx);
+                        panel
+                    })
                 });
-                load_thread(panel, &metadata, focus, window, cx);
-                if focus {
-                    workspace.focus_panel::<AgentPanel>(window, cx);
-                } else {
-                    workspace.reveal_panel::<AgentPanel>(window, cx);
-                }
+                finish(panel, &workspace, window, cx);
             })?;
-
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
@@ -4300,6 +4310,51 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_workspace_for_thread(metadata, folder_paths, project_group_key, false, window, cx);
+    }
+
+    fn clone_thread(
+        &mut self,
+        metadata: ThreadMetadata,
+        workspace: &ThreadEntryWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match workspace {
+            ThreadEntryWorkspace::Closed { folder_paths, project_group_key } => {
+                self.open_workspace_for_thread(metadata, folder_paths.clone(), project_group_key, true, window, cx);
+            }
+            ThreadEntryWorkspace::Open(workspace) => {
+                if self.multi_workspace.upgrade().is_some_and(|multi_workspace| {
+                    multi_workspace.read(cx).workspaces().any(|candidate| candidate == workspace)
+                }) {
+                    self.activate_workspace(workspace, window, cx);
+                    Self::clone_thread_in_workspace(workspace, metadata, window, cx);
+                } else if let Some(target) = cx.windows().into_iter()
+                    .filter_map(|window| window.downcast::<MultiWorkspace>())
+                    .find(|window| window.read(cx).is_ok_and(|multi_workspace| {
+                        multi_workspace.workspaces().any(|candidate| candidate == workspace)
+                    }))
+                {
+                    target.update(cx, |multi_workspace, window, cx| {
+                        window.activate_window();
+                        multi_workspace.activate(workspace.clone(), None, window, cx);
+                        Self::clone_thread_in_workspace(workspace, metadata, window, cx);
+                    }).log_err();
+                }
+            }
+        }
+    }
+
+    fn open_workspace_for_thread(
+        &mut self,
+        metadata: ThreadMetadata,
+        folder_paths: PathList,
+        project_group_key: &ProjectGroupKey,
+        clone: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(multi_workspace) = self.multi_workspace.upgrade() else {
             return;
         };
@@ -4308,7 +4363,9 @@ impl Sidebar {
         // Mark the pending thread activation so rebuild_contents
         // preserves the Thread active_entry during loading and
         // reconciliation cannot synthesize an empty fallback draft.
-        self.pending_thread_activation = Some(pending_thread_id);
+        if !clone {
+            self.pending_thread_activation = Some(pending_thread_id);
+        }
 
         let host = project_group_key.host().cloned();
         let provisional_key = Some(project_group_key.clone());
@@ -4335,7 +4392,7 @@ impl Sidebar {
             // failures or cancellations do not leave a stale connection modal behind.
             remote_connection::dismiss_connection_modal(&modal_workspace, cx);
 
-            if result.is_err() {
+            if result.is_err() && !clone {
                 this.update(cx, |this, _cx| {
                     if this.pending_thread_activation == Some(pending_thread_id) {
                         this.pending_thread_activation = None;
@@ -4346,7 +4403,11 @@ impl Sidebar {
 
             let workspace = result?;
             this.update_in(cx, |this, window, cx| {
-                this.activate_thread(metadata, &workspace, false, window, cx);
+                if clone {
+                    Self::clone_thread_in_workspace(&workspace, metadata, window, cx);
+                } else {
+                    this.activate_thread(metadata, &workspace, false, window, cx);
+                }
             })?;
             anyhow::Ok(())
         })
@@ -6771,6 +6832,8 @@ impl Sidebar {
         let sidebar = cx.weak_entity();
 
         let active_workspace = self.active_workspace(cx);
+        let clone_source = (thread.metadata.agent_id.as_ref() == "zepi-pi" && !can_request_stop)
+            .then(|| (thread.metadata.clone(), thread_workspace.clone()));
         let thread_workspace = match &thread_workspace {
             ThreadEntryWorkspace::Open(workspace) => Some(workspace.clone()),
             ThreadEntryWorkspace::Closed { .. } => None,
@@ -6795,6 +6858,7 @@ impl Sidebar {
                     let markdown_title = markdown_title.clone();
                     let rename_title = rename_title.clone();
                     let folder_paths = folder_paths.clone();
+                    let clone_source = clone_source.clone();
                     ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
                         menu = menu.entry("Rename Title", None, {
                             let sidebar = sidebar.clone();
@@ -6813,6 +6877,17 @@ impl Sidebar {
                                     .ok();
                             }
                         });
+
+                        if let Some((metadata, workspace)) = clone_source {
+                            menu = menu.entry("Clone Thread", None, {
+                                let sidebar = sidebar.clone();
+                                move |window, cx| {
+                                    sidebar.update(cx, |sidebar, cx| {
+                                        sidebar.clone_thread(metadata.clone(), &workspace, window, cx);
+                                    }).ok();
+                                }
+                            });
+                        }
 
                         if is_zed_thread {
                             menu = menu.entry("Regenerate Thread Title", None, {
