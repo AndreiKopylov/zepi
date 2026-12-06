@@ -71,6 +71,8 @@ export declare class PiSession {
  */
     loadedTurnStatus(): LoadedTurnStatus;
     turnState(): import("./turn-state.js").TurnState;
+    /** Publish context usage now, or once the throttle window opens. */
+    publishUsage(force?: boolean): void;
     publishTurnState(state?: import("./turn-state.js").TurnState): void;
     configOptions(): import("@agentclientprotocol/sdk").SessionConfigOption[];
     publishAvailableModels(models: readonly Model<Api>[]): Promise<void>;
