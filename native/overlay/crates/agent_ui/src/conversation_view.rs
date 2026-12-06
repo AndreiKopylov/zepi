@@ -13415,7 +13415,7 @@ pub(crate) mod tests {
         });
 
         let view = active_thread(&conversation_view, cx);
-        let first = view.update_in(cx, |view, window, cx| {
+        view.update_in(cx, |view, window, cx| {
             view.message_editor.update(cx, |editor, cx| {
                 editor.set_text("Unsent draft", window, cx);
             });
@@ -13431,13 +13431,33 @@ pub(crate) mod tests {
             assert_eq!(top.item_ix, 0);
             assert_eq!(top.offset_in_item, px(0.));
             assert!(view.chat_prompt_is_highlighted(0, first));
-            first
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        let second = view.update(cx, |view, cx| {
+            let viewport = view.list_state.viewport_bounds();
+            let bounds = view
+                .list_state
+                .bounds_for_item(2)
+                .expect("second prompt layout");
+            assert!(bounds.top() > viewport.top() && bounds.bottom() <= viewport.bottom());
+            let top = view.list_state.logical_scroll_top();
+            let second = view.thread.read(cx).entries()[2]
+                .user_message()
+                .unwrap()
+                .content
+                .source_version();
+            view.jump_to_chat_prompt(2, second, cx);
+            assert_eq!(view.list_state.logical_scroll_top(), top);
+            assert!(view.chat_prompt_is_highlighted(2, second));
+            second
         });
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         view.read_with(cx, |view, cx| {
-            assert!(!view.chat_prompt_is_highlighted(0, first));
+            assert!(!view.chat_prompt_is_highlighted(2, second));
             assert_eq!(view.thread.read(cx).entries().len(), 4);
             assert_eq!(view.message_editor.read(cx).text(cx), "Unsent draft");
         });

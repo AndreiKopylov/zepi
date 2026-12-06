@@ -11,8 +11,8 @@ use ui::{ListItem, ListSubHeader, ScrollAxes, Scrollbars};
 use super::*;
 
 const MARK_SPACING: f32 = 10.;
-const MARK_HEIGHT: f32 = 2.;
-const MINIMAP_WIDTH: f32 = 14.;
+const MARK_HEIGHT: f32 = 3.;
+const MINIMAP_WIDTH: f32 = 18.;
 const MINIMAP_INSET_Y: f32 = 24.;
 const MINIMAP_RIGHT: f32 = 14.;
 pub(super) const MINIMAP_INSET: Pixels = px(MINIMAP_WIDTH + 7.);
@@ -43,6 +43,7 @@ pub(super) struct ChatNavigation {
     _clear_highlight: Option<Task<()>>,
     hovered: Option<usize>,
     pinned: Option<(usize, MessageContentVersion)>,
+    current: Cell<Option<MessageContentVersion>>,
     rail_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     viewport_cache: Cell<f32>,
 }
@@ -50,6 +51,33 @@ pub(super) struct ChatNavigation {
 impl ChatNavigation {
     pub(super) fn highlights(&self, index: usize, version: MessageContentVersion) -> bool {
         self.highlight == Some((index, version))
+    }
+
+    pub(super) fn clear_pin(&mut self) {
+        self.pinned = None;
+    }
+
+    fn current_row(
+        &self,
+        list: &ListState,
+        prompts: &[(usize, &MessageContent)],
+        pinned: Option<usize>,
+    ) -> Option<usize> {
+        let current = pinned.or_else(|| {
+            if list.is_following_tail() {
+                prompts.len().checked_sub(1)
+            } else {
+                prompt_row_in_viewport(list, prompts)
+            }
+        });
+        if let Some(row) = current {
+            self.current.set(Some(prompts[row].1.source_version()));
+            return Some(row);
+        }
+        let version = self.current.get()?;
+        prompts
+            .iter()
+            .position(|(_, content)| content.source_version() == version)
     }
 }
 
@@ -111,6 +139,40 @@ fn prompts(entries: &[AgentThreadEntry]) -> impl Iterator<Item = (usize, &Messag
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| Some((index, navigation_prompt(entry)?)))
+}
+
+fn prompt_row_in_viewport(list: &ListState, prompts: &[(usize, &MessageContent)]) -> Option<usize> {
+    let viewport = list.viewport_bounds();
+    if viewport.size.height <= px(0.) {
+        return None;
+    }
+    let max_offset = list.max_offset_for_scrollbar().y;
+    let progress = if max_offset > px(0.) {
+        (-list.scroll_px_offset_for_scrollbar().y / max_offset).clamp(0., 1.)
+    } else {
+        1.
+    };
+    // Sweep the viewport so scrolling can reach both the first and last prompts.
+    let y = viewport.top() + viewport.size.height * progress;
+    let top_item = list.logical_scroll_top().item_ix;
+    let start = prompts.partition_point(|(index, _)| *index < top_item);
+    let mut current = None;
+    for (row, (index, _)) in prompts.iter().enumerate().skip(start) {
+        let Some(bounds) = list.bounds_for_item(*index) else {
+            continue;
+        };
+        if bounds.top() >= viewport.bottom() {
+            break;
+        }
+        if bounds.bottom() <= viewport.top() || bounds.size.height <= px(0.) {
+            continue;
+        }
+        if current.is_some() && bounds.top() > y {
+            break;
+        }
+        current = Some(row);
+    }
+    current
 }
 
 fn prompt_label(blocks: &[acp_v2::ContentBlock]) -> SharedString {
@@ -408,25 +470,14 @@ impl ThreadView {
                 .then(|| prompts.iter().position(|(entry, _)| *entry == index))
                 .flatten()
         });
-        let last_on_screen =
-            self.list_state.item_is_below_viewport(prompts[count - 1].0) == Some(false);
-        let current = if let Some(row) = pinned {
-            row
-        } else if self.list_state.is_following_tail() || last_on_screen {
-            count - 1
-        } else {
-            prompts
-                .iter()
-                .position(|(index, _)| {
-                    self.list_state.item_is_above_viewport(*index) == Some(false)
-                })
-                .unwrap_or(count - 1)
-        };
+        let current = self
+            .chat_navigation
+            .current_row(&self.list_state, &prompts, pinned);
         let rail = rail_height(count, available);
         let marks = mark_count(count, rail);
         let hovered = self.chat_navigation.hovered.filter(|row| *row < count);
         let hovered_mark = hovered.map(|row| mark_index(row, count, marks));
-        let current_mark = mark_index(current, count, marks);
+        let current_mark = current.map(|row| mark_index(row, count, marks));
         let colors = cx.theme().colors();
         let accent = colors.border_focused;
         let muted = colors.text_muted.opacity(0.65);
@@ -489,13 +540,13 @@ impl ThreadView {
                             view.jump_to_hovered_chat_prompt(cx);
                         }))
                         .children((0..marks).map(|mark| {
-                            let active = mark == current_mark || hovered_mark == Some(mark);
+                            let active = current_mark == Some(mark) || hovered_mark == Some(mark);
                             div()
                                 .absolute()
                                 .right(px(1.))
                                 .top(mark_top(mark, marks, rail))
                                 .h(px(MARK_HEIGHT))
-                                .w(px(if active { 12. } else { 8. }))
+                                .w(px(if active { 14. } else { 10. }))
                                 .rounded_full()
                                 .bg(if active { accent } else { muted })
                         }))
@@ -581,7 +632,20 @@ impl ThreadView {
         }
         self.chat_navigation.highlight = Some((index, version));
         self.chat_navigation.pinned = Some((index, version));
-        self.scroll_to_entry(index, cx);
+        let viewport = self.list_state.viewport_bounds();
+        if let Some(bounds) = self.list_state.bounds_for_item(index)
+            && bounds.bottom() > viewport.top()
+            && bounds.top() < viewport.bottom()
+            && bounds.size.height <= viewport.size.height
+        {
+            if bounds.top() < viewport.top() || bounds.bottom() > viewport.bottom() {
+                self.list_state.pause_following_tail();
+                self.list_state.scroll_to_reveal_item(index);
+            }
+            cx.notify();
+        } else {
+            self.scroll_to_entry(index, cx);
+        }
         self.chat_navigation._clear_highlight = Some(cx.spawn(async move |view, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(850))
@@ -632,7 +696,7 @@ mod tests {
 
     #[test]
     fn minimap_fills_the_rail_and_groups_only_when_it_must() {
-        assert_eq!(rail_height(2, px(600.)), px(12.));
+        assert_eq!(rail_height(2, px(600.)), px(13.));
         assert_eq!(rail_height(400, px(600.)), px(600.));
         assert_eq!(mark_count(20, px(400.)), 20);
         assert_eq!(mark_count(400, px(400.)), 41);
@@ -654,6 +718,56 @@ mod tests {
         assert_eq!(row_from_pointer(px(0.), px(100.), rail, count), 0);
         assert_eq!(row_from_pointer(px(900.), px(100.), rail, count), count - 1);
         assert_eq!(row_from_pointer(px(0.), px(0.), px(0.), count), 0);
+    }
+
+    #[gpui::test]
+    fn minimap_tracks_visible_prompts(cx: &mut gpui::TestAppContext) {
+        struct PromptViewport(ListState);
+
+        impl Render for PromptViewport {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().h(px(30.)).into_any_element()).size_full()
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        let draw = |count, height, scroll: usize, cx: &mut gpui::VisualTestContext| {
+            let state = ListState::new(count, gpui::ListAlignment::Top, px(0.))
+                .with_uniform_item_height(px(30.))
+                .measure_all();
+            state.scroll_to(ListOffset {
+                item_ix: scroll / 30,
+                offset_in_item: px((scroll % 30) as f32),
+            });
+            cx.draw(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(100.), px(height)),
+                |_, cx| cx.new(|_| PromptViewport(state.clone())).into_any_element(),
+            );
+            state
+        };
+        let content = MessageContent::default();
+        for (count, height, scroll, expected) in [
+            (4, 90., 0, 0),
+            (4, 90., 12, 1),
+            (4, 90., 18, 2),
+            (4, 90., 30, 3),
+            (8, 120., 89, 5),
+            (8, 120., 91, 6),
+            (8, 120., 120, 7),
+        ] {
+            let state = draw(count, height, scroll, cx);
+            let prompts: Vec<_> = (0..count).map(|index| (index, &content)).collect();
+            assert_eq!(prompt_row_in_viewport(&state, &prompts), Some(expected));
+        }
+
+        let navigation = ChatNavigation::default();
+        let second = MessageContent::default();
+        let prompts = [(0, &content), (7, &second)];
+        for (scroll, expected) in [(45, None), (110, Some(1)), (45, Some(1)), (15, Some(0))] {
+            let state = draw(12, 120., scroll, cx);
+            assert_eq!(navigation.current_row(&state, &prompts, None), expected);
+        }
     }
 
     #[gpui::test]
