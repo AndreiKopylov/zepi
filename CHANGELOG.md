@@ -30,6 +30,8 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Removed
 
+- Remove the startup purge of the legacy `%LOCALAPPDATA%\Zepi\temp` folder. Office viewers render
+  previews in memory and no longer write images there, so the folder can be deleted safely.
 - Remove unused migration code for legacy flat Zepi settings. Use `zepi.agent` and `zepi.office`
   for current settings. Existing settings files are not cleaned up or rewritten by this change.
 
