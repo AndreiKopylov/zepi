@@ -11,7 +11,9 @@ All notable changes to Zepi are documented here. The format follows
 - Jump to any pi chat prompt from the right-edge minimap, which fills the available height and previews the prompt and its answer on hover, or browse all prompts in **Chat Navigation**. Hide or show the minimap with `Alt+Shift+M` or from the chat options menu.
 - Use **Mark Selection** to save color highlights on selected text in completed pi replies. Marks
   survive reopening the chat, and matching minimap markers jump to the exact highlighted text.
-  Remove a mark from its right-click menu, or select a range to remove all overlapping marks.
+  **Chat Navigation** lists marks alongside prompts. Remove a mark from its right-click menu,
+  select a range to remove all overlapping marks, or use **Remove All Selection Marks** in the
+  chat options to clear the current chat's marks.
 - Use **Clone Thread** in the sidebar to copy a saved pi conversation, or **Fork from Here** on one of your messages to start a new chat with the preceding history and that message in the draft.
 
 ### Fixed

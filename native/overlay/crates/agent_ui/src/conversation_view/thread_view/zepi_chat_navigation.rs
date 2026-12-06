@@ -6,8 +6,9 @@ use gpui::{
     Bounds, DismissEvent, Global, MouseMoveEvent, ScrollStrategy, UniformListScrollHandle,
     uniform_list,
 };
-use ui::{ListItem, ListSubHeader, ScrollAxes, Scrollbars};
+use ui::{ListItem, ScrollAxes, Scrollbars};
 
+use super::zepi_chat_bookmarks::BookmarkLink;
 use super::*;
 
 const MARK_SPACING: f32 = 10.;
@@ -44,7 +45,7 @@ impl ChatMinimapHidden {
 pub(super) struct ChatNavigation {
     highlight: Option<(usize, MessageContentVersion)>,
     _clear_highlight: Option<Task<()>>,
-    hovered: Option<usize>,
+    hovered: Option<MinimapHover>,
     pinned: Option<(usize, MessageContentVersion)>,
     current: Cell<Option<MessageContentVersion>>,
     rail_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -267,6 +268,43 @@ fn row_from_pointer(pointer_y: Pixels, rail_top: Pixels, rail: Pixels, count: us
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MinimapHover {
+    Prompt(usize),
+    BookmarkSlot(usize),
+}
+
+fn minimap_hover_at(
+    pointer_y: Pixels,
+    bounds: Bounds<Pixels>,
+    prompt_rows: &[Option<usize>],
+    bookmark_slots: &[bool],
+    hit_height: Pixels,
+) -> Option<MinimapHover> {
+    let y = pointer_y - bounds.top();
+    let rail = bounds.size.height;
+    let mark_count = bookmark_slots.len();
+    let slot = row_from_pointer(
+        y - px(MARK_HEIGHT / 2.),
+        px(0.),
+        rail - px(MARK_HEIGHT),
+        mark_count,
+    );
+    let center = mark_top(slot, mark_count, rail) + px(MARK_HEIGHT / 2.);
+    if bookmark_slots.get(slot) == Some(&true)
+        && y >= center - hit_height / 2.
+        && y <= center + hit_height / 2.
+    {
+        return Some(MinimapHover::BookmarkSlot(slot));
+    }
+    let row = row_from_pointer(y, px(0.), rail, prompt_rows.len());
+    prompt_rows
+        .get(row)
+        .copied()
+        .flatten()
+        .map(MinimapHover::Prompt)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MinimapRow {
     Prompt(usize),
     Bookmark(usize),
@@ -311,33 +349,114 @@ fn minimap_units(
     units
 }
 
-struct ChatPromptsPopup {
+fn minimap_preview(
+    title: impl Into<SharedString>,
+    body: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> Div {
+    let colors = cx.theme().colors();
+    let surface = colors.elevated_surface_background;
+    let background = gpui::hsla(
+        surface.h,
+        surface.s,
+        if surface.l < 0.5 {
+            (surface.l + 0.08).min(1.)
+        } else {
+            (surface.l - 0.08).max(0.)
+        },
+        surface.a,
+    );
+    // A fixed position keeps the preview steady while sweeping the rail.
+    v_flex()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_full()
+        .mr_2()
+        .w(px(320.))
+        .justify_center()
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .p_3()
+                .rounded_lg()
+                .elevation_3(cx)
+                .bg(background)
+                .border_color(colors.border)
+                .child(Label::new(title).size(LabelSize::Small).color(Color::Muted))
+                .children(body),
+        )
+}
+
+enum NavigationItem {
+    Prompt {
+        entry: usize,
+        version: MessageContentVersion,
+        number: usize,
+        label: SharedString,
+    },
+    Bookmark(BookmarkLink),
+}
+
+struct ChatNavigationPopup {
     thread: WeakEntity<ThreadView>,
-    rows: Vec<(usize, MessageContentVersion, SharedString)>,
+    rows: Vec<NavigationItem>,
+    prompt_count: usize,
     selected: usize,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
 
-impl ChatPromptsPopup {
+impl ChatNavigationPopup {
     fn new(thread: &Entity<ThreadView>, cx: &mut Context<Self>) -> Self {
-        let rows: Vec<_> = prompts(thread.read(cx).thread.read(cx).entries())
-            .enumerate()
-            .map(|(row, (index, content))| {
-                let label = prompt_label(content.source_blocks());
-                (
-                    index,
-                    content.source_version(),
-                    format!("{} · {label}", row + 1).into(),
-                )
+        let view = thread.read(cx);
+        let prompts: Vec<_> = prompts(view.thread.read(cx).entries()).collect();
+        let order = minimap_rows(
+            prompts.iter().map(|(entry, _)| *entry),
+            view.chat_bookmarks.entries(),
+        );
+        let current = view
+            .chat_bookmarks
+            .current_row()
+            .map(MinimapRow::Bookmark)
+            .or_else(|| {
+                let version = view.chat_navigation.current.get()?;
+                prompts
+                    .iter()
+                    .position(|(_, content)| content.source_version() == version)
+                    .map(MinimapRow::Prompt)
+            });
+        let selected = order
+            .iter()
+            .position(|row| Some(*row) == current)
+            .unwrap_or_else(|| order.len().saturating_sub(1));
+        let rows: Vec<_> = order
+            .into_iter()
+            .map(|row| match row {
+                MinimapRow::Prompt(row) => {
+                    let (entry, content) = prompts[row];
+                    NavigationItem::Prompt {
+                        entry,
+                        version: content.source_version(),
+                        number: row + 1,
+                        label: prompt_label(content.source_blocks()),
+                    }
+                }
+                MinimapRow::Bookmark(row) => {
+                    NavigationItem::Bookmark(view.chat_bookmarks.link(row, 180, cx))
+                }
             })
             .collect();
         let scroll = UniformListScrollHandle::new();
-        scroll.scroll_to_bottom();
+        if !rows.is_empty() {
+            scroll.scroll_to_item_strict(selected, ScrollStrategy::Center);
+        }
         Self {
             thread: thread.downgrade(),
-            selected: rows.len().saturating_sub(1),
             rows,
+            prompt_count: prompts.len(),
+            selected,
             focus: cx.focus_handle(),
             scroll,
         }
@@ -353,50 +472,84 @@ impl ChatPromptsPopup {
     }
 
     fn jump(&self, row: usize, cx: &mut Context<Self>) {
-        if let Some(&(index, version, _)) = self.rows.get(row)
+        if let Some(item) = self.rows.get(row)
             && let Some(thread) = self.thread.upgrade()
         {
-            thread.update(cx, |view, cx| view.jump_to_chat_prompt(index, version, cx));
+            thread.update(cx, |view, cx| match item {
+                NavigationItem::Prompt { entry, version, .. } => {
+                    view.jump_to_chat_prompt(*entry, *version, cx)
+                }
+                NavigationItem::Bookmark(link) => view.jump_to_chat_bookmark(&link.anchor, cx),
+            });
             cx.emit(DismissEvent);
         }
     }
 
     fn render_row(&self, row: usize, cx: &Context<Self>) -> ListItem {
-        let label = self.rows[row].2.clone();
+        let (badge, label, description) = match &self.rows[row] {
+            NavigationItem::Prompt { number, label, .. } => (
+                Label::new(number.to_string())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element(),
+                label,
+                format!("Prompt {number}: {label}"),
+            ),
+            NavigationItem::Bookmark(link) => (
+                Icon::new(IconName::Bookmark)
+                    .size(IconSize::Small)
+                    .color(Color::Custom(link.color))
+                    .into_any_element(),
+                &link.label,
+                format!("Selection mark: {}", link.label),
+            ),
+        };
         let selected = row == self.selected;
         ListItem::new(row)
             .inset(true)
+            .height(px(26.))
             .toggle_state(selected)
             .aria_role(gpui::Role::MenuItem)
-            .aria_label(label.clone())
+            .aria_label(description)
             .when(selected, |item| item.aria_active_descendant())
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.jump(row, cx);
             }))
-            .child(Label::new(label).truncate())
+            .start_slot(
+                h_flex()
+                    .flex_none()
+                    .w(px(25.))
+                    .justify_center()
+                    .child(badge),
+            )
+            .child(
+                Label::new(label.clone())
+                    .size(LabelSize::Small)
+                    .flex_1()
+                    .truncate(),
+            )
     }
 }
 
-impl Focusable for ChatPromptsPopup {
+impl Focusable for ChatNavigationPopup {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl EventEmitter<DismissEvent> for ChatPromptsPopup {}
+impl EventEmitter<DismissEvent> for ChatNavigationPopup {}
 
-impl Render for ChatPromptsPopup {
+impl Render for ChatNavigationPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let track_color = cx.theme().colors().panel_background;
         v_flex()
-            .id("zepi-chat-prompts-popup")
+            .id("zepi-chat-navigation-popup")
             .key_context("menu")
             .role(gpui::Role::Menu)
-            .aria_label("Chat Prompts")
+            .aria_label("Chat Navigation")
             .track_focus(&self.focus)
-            .w(px(300.).min((viewport.width - px(24.)).max(px(0.))))
+            .w(px(380.).min((viewport.width - px(24.)).max(px(0.))))
             .overflow_hidden()
             .elevation_2(cx)
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
@@ -411,9 +564,23 @@ impl Render for ChatPromptsPopup {
                 this.select(this.selected.saturating_sub(1), cx);
             }))
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    .child(ListSubHeader::new("Chat Prompts").inset(true)),
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border)
+                    .px_3()
+                    .py_2()
+                    .child(Label::new("Chat Navigation").weight(gpui::FontWeight::SEMIBOLD))
+                    .child(
+                        Label::new(format!(
+                            "Prompts {} · Marks {}",
+                            self.prompt_count,
+                            self.rows.len() - self.prompt_count,
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                    ),
             )
             .map(|this| {
                 if self.rows.is_empty() {
@@ -421,7 +588,7 @@ impl Render for ChatPromptsPopup {
                         div()
                             .px_3()
                             .py_2()
-                            .child(Label::new("No prompts yet").color(Color::Muted)),
+                            .child(Label::new("No prompts or marks yet").color(Color::Muted)),
                     )
                 } else {
                     this.child(
@@ -430,7 +597,7 @@ impl Render for ChatPromptsPopup {
                             .overflow_hidden()
                             .child(
                                 uniform_list(
-                                    "zepi-chat-prompt-rows",
+                                    "zepi-chat-navigation-rows",
                                     self.rows.len(),
                                     cx.processor(|this, range: Range<usize>, _, cx| {
                                         range.map(|row| this.render_row(row, cx)).collect()
@@ -443,8 +610,7 @@ impl Render for ChatPromptsPopup {
                                 .track_scroll(&self.scroll),
                             )
                             .custom_scrollbars(
-                                Scrollbars::always_visible(ScrollAxes::Vertical)
-                                    .with_track_along(ScrollAxes::Vertical, track_color)
+                                Scrollbars::new(ScrollAxes::Vertical)
                                     .tracked_scroll_handle(&self.scroll),
                                 window,
                                 cx,
@@ -495,7 +661,7 @@ impl ThreadView {
                 )
                 .menu(move |_, cx| {
                     let thread = thread.upgrade()?;
-                    Some(cx.new(|cx| ChatPromptsPopup::new(&thread, cx)))
+                    Some(cx.new(|cx| ChatNavigationPopup::new(&thread, cx)))
                 }),
         )
     }
@@ -605,11 +771,17 @@ impl ThreadView {
                 _ => None,
             })
             .collect();
-        let hovered = self.chat_navigation.hovered.filter(|row| {
-            prompt_marks
-                .get(*row)
-                .is_some_and(|&mark| slots[mark].1.is_empty())
-        });
+        let bookmark_slots: Vec<_> = slots.iter().map(|(_, rows)| !rows.is_empty()).collect();
+        let hovered = match self.chat_navigation.hovered {
+            Some(MinimapHover::Prompt(row))
+                if prompt_marks
+                    .get(row)
+                    .is_some_and(|&mark| slots[mark].1.is_empty()) =>
+            {
+                Some(row)
+            }
+            _ => None,
+        };
         let hovered_mark = hovered.map(|row| prompt_marks[row]);
         let current_mark = current
             .filter(|_| active_bookmark.is_none())
@@ -622,18 +794,66 @@ impl ThreadView {
         let colors = cx.theme().colors();
         let accent = colors.border_focused;
         let muted = colors.text_muted.opacity(0.65);
-        // Some themes paint prompt bubbles with the elevated surface color, so step away from it.
-        let surface = colors.elevated_surface_background;
-        let preview_bg = gpui::hsla(
-            surface.h,
-            surface.s,
-            if surface.l < 0.5 {
-                (surface.l + 0.08).min(1.)
-            } else {
-                (surface.l - 0.08).max(0.)
-            },
-            surface.a,
-        );
+        let preview = match self.chat_navigation.hovered {
+            Some(MinimapHover::BookmarkSlot(slot)) if bookmark_slots.get(slot) == Some(&true) => {
+                let (prompt_rows, bookmark_rows) = &slots[slot];
+                let items = prompt_rows.len() + bookmark_rows.len();
+                let title = if items == 1 {
+                    "Selection Mark".to_owned()
+                } else if prompt_rows.is_empty() {
+                    format!("{items} Selection Marks")
+                } else {
+                    format!("{items} Items on This Marker")
+                };
+                let body = bookmark_rows
+                    .iter()
+                    .take(3)
+                    .map(|&row| {
+                        let mark = self.chat_bookmarks.link(row, 180, cx);
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Bookmark)
+                                    .size(IconSize::Small)
+                                    .color(Color::Custom(mark.color)),
+                            )
+                            .child(Label::new(mark.label).flex_1().line_clamp(if items == 1 {
+                                3
+                            } else {
+                                1
+                            }))
+                            .into_any_element()
+                    })
+                    .chain((items > 1).then(|| {
+                        Label::new("Click to choose an item")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .into_any_element()
+                    }));
+                Some(minimap_preview(title, body, cx))
+            }
+            Some(MinimapHover::Prompt(row)) if hovered == Some(row) => {
+                let (index, content) = prompts[row];
+                let body = std::iter::once(
+                    Label::new(blocks_text(content.source_blocks()))
+                        .line_clamp(3)
+                        .into_any_element(),
+                )
+                .chain(answer_preview(entries, index).map(|text| {
+                    Label::new(text)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .line_clamp(2)
+                        .into_any_element()
+                }));
+                Some(minimap_preview(
+                    format!("Prompt {} of {}", row + 1, count),
+                    body,
+                    cx,
+                ))
+            }
+            _ => None,
+        };
         let rail_bounds = self.chat_navigation.rail_bounds.clone();
         Some(
             v_flex()
@@ -669,7 +889,13 @@ impl ThreadView {
                                 }
                                 return;
                             }
-                            view.hover_chat_minimap(event.position.y, &pointer_rows, cx);
+                            view.hover_chat_minimap(
+                                event.position.y,
+                                &pointer_rows,
+                                &bookmark_slots,
+                                hit_height,
+                                cx,
+                            );
                         }))
                         .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                             if !hovered && view.chat_navigation.hovered.take().is_some() {
@@ -740,43 +966,7 @@ impl ThreadView {
                                     .into_any_element()
                             },
                         ))
-                        .children(hovered.map(|row| {
-                            let (index, content) = prompts[row];
-                            // Fixed slot so sweeping the rail reads like flipping pages.
-                            v_flex()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .right_full()
-                                .mr_2()
-                                .w(px(320.))
-                                .justify_center()
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .gap_1()
-                                        .p_3()
-                                        .rounded_lg()
-                                        .elevation_3(cx)
-                                        .bg(preview_bg)
-                                        .border_color(colors.border)
-                                        .child(
-                                            Label::new(format!("Prompt {} of {}", row + 1, count))
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
-                                        )
-                                        .child(
-                                            Label::new(blocks_text(content.source_blocks()))
-                                                .line_clamp(3),
-                                        )
-                                        .children(answer_preview(entries, index).map(|text| {
-                                            Label::new(text)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted)
-                                                .line_clamp(2)
-                                        })),
-                                )
-                        })),
+                        .children(preview),
                 ),
         )
     }
@@ -784,21 +974,23 @@ impl ThreadView {
     fn hover_chat_minimap(
         &mut self,
         pointer_y: Pixels,
-        rows: &[Option<usize>],
+        prompt_rows: &[Option<usize>],
+        bookmark_slots: &[bool],
+        hit_height: Pixels,
         cx: &mut Context<Self>,
     ) {
         let Some(bounds) = self.chat_navigation.rail_bounds.get() else {
             return;
         };
-        let row = rows[row_from_pointer(pointer_y, bounds.top(), bounds.size.height, rows.len())];
-        if self.chat_navigation.hovered != row {
-            self.chat_navigation.hovered = row;
+        let hovered = minimap_hover_at(pointer_y, bounds, prompt_rows, bookmark_slots, hit_height);
+        if self.chat_navigation.hovered != hovered {
+            self.chat_navigation.hovered = hovered;
             cx.notify();
         }
     }
 
     fn jump_to_hovered_chat_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.chat_navigation.hovered else {
+        let Some(MinimapHover::Prompt(row)) = self.chat_navigation.hovered else {
             return;
         };
         let target = prompts(self.thread.read(cx).entries())
@@ -908,6 +1100,28 @@ mod tests {
     }
 
     #[test]
+    fn test_zepi_minimap_hover_uses_bookmark_hit_bounds() {
+        let bounds = Bounds::from_corners(
+            gpui::point(px(0.), px(100.)),
+            gpui::point(px(18.), px(133.)),
+        );
+        let hover = |y| {
+            minimap_hover_at(
+                px(y),
+                bounds,
+                &[Some(0), None, Some(1), None],
+                &[false, true, false, true],
+                px(8.),
+            )
+        };
+        assert_eq!(hover(101.5), Some(MinimapHover::Prompt(0)));
+        assert_eq!(hover(106.), None);
+        assert_eq!(hover(108.), Some(MinimapHover::BookmarkSlot(1)));
+        assert_eq!(hover(121.5), Some(MinimapHover::Prompt(1)));
+        assert_eq!(hover(131.5), Some(MinimapHover::BookmarkSlot(3)));
+    }
+
+    #[test]
     fn test_zepi_dense_minimap_groups_bookmarks_by_answer_first() {
         let entries = [2, 2, 4, 4];
         let rows = minimap_rows([1, 3, 5].into_iter(), entries.into_iter());
@@ -1008,17 +1222,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn long_prompt_popup_opens_scrolled_to_bottom(cx: &mut gpui::TestAppContext) {
+    fn navigation_popup_opens_at_the_bottom_when_the_last_row_is_selected(
+        cx: &mut gpui::TestAppContext,
+    ) {
         crate::conversation_view::tests::init_test(cx);
         let (popup, cx) = cx.add_window_view(|_, cx| {
             let version = MessageContent::default().source_version();
             let scroll = UniformListScrollHandle::new();
-            scroll.scroll_to_bottom();
-            ChatPromptsPopup {
+            scroll.scroll_to_item_strict(45, ScrollStrategy::Center);
+            ChatNavigationPopup {
                 thread: WeakEntity::new_invalid(),
                 rows: (0..46)
-                    .map(|row| (row, version, format!("{} · Prompt", row + 1).into()))
+                    .map(|row| NavigationItem::Prompt {
+                        entry: row,
+                        version,
+                        number: row + 1,
+                        label: "Prompt".into(),
+                    })
                     .collect(),
+                prompt_count: 46,
                 selected: 45,
                 focus: cx.focus_handle(),
                 scroll,

@@ -52,7 +52,7 @@ impl MarkColor {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-struct Anchor {
+pub(super) struct Anchor {
     message_id: String,
     source_digest: [u8; 32],
     range: Range<usize>,
@@ -82,6 +82,13 @@ impl Anchor {
 struct Bookmark {
     anchor: Anchor,
     color: MarkColor,
+}
+
+#[derive(Clone)]
+pub(super) struct BookmarkLink {
+    pub(super) anchor: Anchor,
+    pub(super) label: SharedString,
+    pub(super) color: gpui::Hsla,
 }
 
 struct ResolvedBookmark {
@@ -124,6 +131,25 @@ pub(super) struct ChatBookmarks {
 impl ChatBookmarks {
     pub(super) fn entries(&self) -> impl Iterator<Item = usize> + '_ {
         self.resolved.iter().map(|target| target.entry)
+    }
+
+    pub(super) fn link(&self, row: usize, label_limit: usize, cx: &App) -> BookmarkLink {
+        let target = &self.resolved[row];
+        let source = target.markdown.read(cx).source();
+        let text = source
+            .get(target.bookmark.anchor.range.clone())
+            .unwrap_or_default();
+        let label: String = text
+            .split_whitespace()
+            .join(" ")
+            .chars()
+            .take(label_limit)
+            .collect();
+        BookmarkLink {
+            anchor: target.bookmark.anchor.clone(),
+            label: label.into(),
+            color: target.bookmark.color.paint(),
+        }
     }
 
     pub(super) fn clear_pin(&mut self) {
@@ -455,10 +481,55 @@ impl ThreadView {
         } else {
             stored.retain(|stored| !stored.anchor.overlaps(anchor));
         }
+        markdown.update(cx, |md, cx| md.clear_selection(cx));
+        self.save_chat_bookmarks(session, stored, cx);
+    }
+
+    pub(crate) fn has_chat_bookmarks(&self, cx: &App) -> bool {
+        let session = self.thread.read(cx).session_id().to_string();
+        read_bookmarks(&session, cx)
+            .log_err()
+            .is_some_and(|stored| !stored.is_empty())
+    }
+
+    pub(crate) fn confirm_remove_chat_bookmarks(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.supports_chat_navigation() || !self.has_chat_bookmarks(cx) {
+            return;
+        }
+        let session = self.thread.read(cx).session_id().to_string();
+        let confirmation = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Remove all selection marks?",
+            Some("This removes every mark in the current chat. Conversation history is kept."),
+            &["Remove All Marks", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if confirmation.await != Ok(0) {
+                return;
+            }
+            let _ = view.update(cx, |view, cx| {
+                if view.thread.read(cx).session_id().to_string() == session {
+                    view.save_chat_bookmarks(&session, Vec::new(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save_chat_bookmarks(
+        &mut self,
+        session: &str,
+        stored: Vec<Bookmark>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(json) = serde_json::to_string(&stored).log_err() else {
             return;
         };
-        markdown.update(cx, |md, cx| md.clear_selection(cx));
         self.chat_bookmarks.stored = stored;
         let save = crate::zepi_session_store::write(NAMESPACE, session.to_owned(), json, cx);
         cx.spawn(async move |_, _| {
@@ -470,7 +541,7 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn jump_to_chat_bookmark(&mut self, anchor: &Anchor, cx: &mut Context<Self>) {
+    pub(super) fn jump_to_chat_bookmark(&mut self, anchor: &Anchor, cx: &mut Context<Self>) {
         let thread = self.thread.read(cx);
         let bookmark = Bookmark {
             anchor: anchor.clone(),
@@ -516,40 +587,31 @@ impl ThreadView {
         let group: Vec<_> = marks
             .iter()
             .map(|&ix| {
-                let target = &self.chat_bookmarks.resolved[ix];
-                let source = target.markdown.read(cx).source();
-                let text = source
-                    .get(target.bookmark.anchor.range.clone())
-                    .unwrap_or_default();
-                let label: String = text.split_whitespace().join(" ").chars().take(62).collect();
-                let label = if active == Some(ix) {
-                    format!("✓ {label}")
-                } else {
-                    label
-                };
-                (target.bookmark.clone(), label)
+                let mut link = self.chat_bookmarks.link(ix, 62, cx);
+                if active == Some(ix) {
+                    link.label = format!("✓ {}", link.label).into();
+                }
+                link
             })
             .collect();
         let thread_view = cx.weak_entity();
-        let grouped = group.len() + prompts.len() > 1;
-        let label = if !grouped {
-            group[0].1.clone()
+        let label = if group.len() == 1 && prompts.is_empty() {
+            group[0].label.clone()
         } else if prompts.is_empty() {
-            format!("{} selection marks", group.len())
+            format!("{} selection marks", group.len()).into()
         } else {
-            format!("{} minimap items", group.len() + prompts.len())
+            format!("{} minimap items", group.len() + prompts.len()).into()
         };
         let id = button.id().clone();
         let active_color = active.map(|ix| self.chat_bookmarks.resolved[ix].bookmark.color.paint());
         let highlighted = active.is_some() || prompt.is_some_and(|(_, active)| active);
         let mut colors: Vec<_> = prompt.into_iter().map(|(color, _)| color).collect();
-        for (mark, _) in &group {
-            let color = mark.color.paint();
-            if !colors.contains(&color) {
-                colors.push(color);
+        for mark in &group {
+            if !colors.contains(&mark.color) {
+                colors.push(mark.color);
             }
         }
-        let button = button.aria_label(label.clone()).child(
+        let button = button.aria_label(label).child(
             h_flex().w_full().justify_end().child(
                 h_flex()
                     .w(px(if highlighted {
@@ -571,10 +633,9 @@ impl ThreadView {
                     })),
             ),
         );
-        if let ([(mark, _)], []) = (group.as_slice(), prompts.as_slice()) {
+        if let ([mark], []) = (group.as_slice(), prompts.as_slice()) {
             let anchor = mark.anchor.clone();
             return button
-                .tooltip(Tooltip::text(label))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     thread_view
@@ -584,7 +645,7 @@ impl ThreadView {
                 .into_any_element();
         }
         PopoverMenu::new(id)
-            .trigger_with_tooltip(button, Tooltip::text(label))
+            .trigger(button)
             .menu(move |window, cx| {
                 let group = group.clone();
                 let prompts = prompts.clone();
@@ -602,12 +663,12 @@ impl ThreadView {
                                     .ok();
                             })
                         });
-                    group.into_iter().fold(menu, |menu, (mark, label)| {
+                    group.into_iter().fold(menu, |menu, mark| {
                         let thread_view = thread_view.clone();
                         menu.item(
-                            ContextMenuEntry::new(label)
+                            ContextMenuEntry::new(mark.label)
                                 .icon(IconName::Bookmark)
-                                .icon_color(Color::Custom(mark.color.paint()))
+                                .icon_color(Color::Custom(mark.color))
                                 .handler(move |_, cx| {
                                     thread_view
                                         .update(cx, |view, cx| {

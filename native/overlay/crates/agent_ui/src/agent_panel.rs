@@ -5916,10 +5916,11 @@ impl AgentPanel {
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
         let workspace = self.workspace.clone();
-        let has_chat_navigation = self
+        let chat_navigation_thread = self
             .visible_conversation_view()
             .and_then(|view| view.read(cx).active_thread())
-            .is_some_and(|thread| thread.read(cx).supports_chat_navigation());
+            .filter(|thread| thread.read(cx).supports_chat_navigation())
+            .cloned();
 
         PopoverMenu::new("agent-options-menu")
             .trigger_with_tooltip(
@@ -5986,11 +5987,25 @@ impl AgentPanel {
                             .action("Settings", Box::new(OpenSettings))
                             .separator()
                             .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
-                        if has_chat_navigation {
-                            menu = menu.action(
-                                ThreadView::chat_minimap_menu_label(cx),
-                                Box::new(ToggleChatMinimap),
-                            );
+                        if let Some(thread) = &chat_navigation_thread {
+                            let has_marks = thread.read(cx).has_chat_bookmarks(cx);
+                            let thread = thread.downgrade();
+                            menu = menu
+                                .action(
+                                    ThreadView::chat_minimap_menu_label(cx),
+                                    Box::new(ToggleChatMinimap),
+                                )
+                                .item(
+                                    ContextMenuEntry::new("Remove All Selection Marks")
+                                        .disabled(!has_marks)
+                                        .handler(move |window, cx| {
+                                            thread
+                                                .update(cx, |view, cx| {
+                                                    view.confirm_remove_chat_bookmarks(window, cx);
+                                                })
+                                                .ok();
+                                        }),
+                                );
                         }
 
                         let auth_status = conversation_view
