@@ -4,6 +4,13 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Drag open file tabs out of the editor into other apps, such as File Explorer or a messenger.
+  Internal tab drags and drops into the composer are unchanged; untitled buffers stay internal.
+
 ## [0.0.15] - 2026-12-06
 
 ### Added
