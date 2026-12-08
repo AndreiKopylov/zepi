@@ -773,6 +773,28 @@ test("/clone and /fork copy without a turn or notifications in the original chat
   } finally {await h.dispose();}
 });
 
+test('a live prompt reports its journal ID before the turn settles', {timeout: 20_000}, async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const h = await harness([async () => { await gate; return 'Answer.'; }]);
+  try {
+    const a = await h.newTask();
+    const turn = h.connection.agent.request(methods.agent.session.prompt, {
+      sessionId: a.sessionId, prompt: [{type: 'text', text: 'Mark me live'}],
+      _meta: {zepiPromptEntry: true, zepiPromptLiveId: 'zepi-live:prompt-1'},
+    });
+    const saved = () => h.updates.find(item => item.sessionId === a.sessionId &&
+      item.update.sessionUpdate === 'session_info_update' &&
+      (item.update._meta?.zepiMessageSaved as {liveId?: string} | undefined)?.liveId === 'zepi-live:prompt-1');
+    for (let i = 0; i < 200 && !saved(); i++) await new Promise(resolve => setImmediate(resolve));
+    const early = saved();
+    assert.ok(early, 'journal ID must arrive while the turn is running');
+    release();
+    const response = await turn;
+    assert.equal((early.update._meta!.zepiMessageSaved as {messageId: string}).messageId, response._meta?.zepiPromptEntry);
+  } finally { release(); await h.dispose(); }
+});
+
 test('native thread copy forks at the selected message ID and clones saved threads without sending', async () => {
   let choose = false;
   const h = await harness([() => 'First answer.', () => 'Second answer.'], {

@@ -10,6 +10,8 @@ All notable changes to Zepi are documented here. The format follows
 
 - Drag open file tabs out of the editor into other apps, such as File Explorer or a messenger.
   Internal tab drags and drops into the composer are unchanged; untitled buffers stay internal.
+- Use **Mark Selection** on the prompt you just sent while the agent is still answering.
+  Previously only prompts from finished turns could be marked.
 
 ## [0.0.15] - 2026-12-06
 

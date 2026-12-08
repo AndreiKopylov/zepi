@@ -7898,8 +7898,17 @@ impl AcpThread {
                 .get_or_insert_default()
                 .insert("zepiDeliveryId".into(), delivery_id.into());
         }
-        if push_user_message && self.connection.agent_id().as_ref() == "zepi-pi" && self.parent_session_id.is_none() {
-            request.meta.get_or_insert_default().insert("zepiPromptEntry".into(), true.into());
+        let turn_id = self.turn_id + 1;
+        let prompt_entry = push_user_message
+            && self.connection.agent_id().as_ref() == "zepi-pi"
+            && self.parent_session_id.is_none();
+        if prompt_entry {
+            let meta = request.meta.get_or_insert_default();
+            meta.insert("zepiPromptEntry".into(), true.into());
+            meta.insert(
+                "zepiPromptLiveId".into(),
+                format!("zepi-live:prompt-{turn_id}").into(),
+            );
         }
         if let Err(error) = self.validate_prompt_content(&request.prompt) {
             return self.track_submission(id, None, cx, async move |_, _| Err(error));
@@ -7915,13 +7924,18 @@ impl AcpThread {
             .as_ref()
             .map(|client_user_message_ids| client_user_message_ids.new_id());
 
-        let turn_id = self.turn_id + 1;
         self.run_turn(id, cx, async move |this, cx| {
             let entry_ix = if push_user_message {
                 Some(this.update(cx, |this, cx| {
                     this.push_entry(
                         AgentThreadEntry::UserMessage(UserMessage {
-                            identity: MessageIdentity::Legacy(None),
+                            identity: if prompt_entry {
+                                MessageIdentity::Legacy(Some(acp_v1::MessageId::new(format!(
+                                    "zepi-live:prompt-{turn_id}"
+                                ))))
+                            } else {
+                                MessageIdentity::Legacy(None)
+                            },
                             meta: None,
                             client_id: client_id.clone(),
                             is_optimistic: true,
@@ -7950,7 +7964,9 @@ impl AcpThread {
                 this.update(cx, |this, cx| {
                     if this.turn_id == turn_id
                         && let Some(AgentThreadEntry::UserMessage(message)) = this.entries.get_mut(ix)
-                        && message.is_optimistic && matches!(message.identity, MessageIdentity::Legacy(None))
+                        && message.is_optimistic
+                        && (matches!(message.identity, MessageIdentity::Legacy(None))
+                            || matches!(&message.identity, MessageIdentity::Legacy(Some(id)) if id.0.starts_with("zepi-live:")))
                     {
                         message.identity = MessageIdentity::Legacy(Some(acp_v1::MessageId::new(message_id)));
                         cx.emit(AcpThreadEvent::EntryUpdated(ix));
@@ -14301,6 +14317,7 @@ mod tests {
             let mut call = ToolCall::from_patch(
                 acp_v2::ToolCallId::new("nested"),
                 ToolCallPatch::legacy(acp_v1::ToolCallUpdateFields::new().name("read"), Some(meta)),
+                ToolCallOrigin::AcpV1,
                 languages.clone(),
                 ToolTerminalResolver::registered(&terminals),
                 cx,
@@ -14333,6 +14350,7 @@ mod tests {
                     acp_v1::ToolCallUpdateFields::new().name("plugin-tool"),
                     None,
                 ),
+                ToolCallOrigin::AcpV1,
                 languages.clone(),
                 ToolTerminalResolver::registered(&terminals),
                 cx,
@@ -14375,6 +14393,7 @@ mod tests {
                         .status(acp_v1::ToolCallStatus::Completed),
                     Some(meta),
                 ),
+                ToolCallOrigin::AcpV1,
                 languages,
                 ToolTerminalResolver::registered(&terminals),
                 cx,
@@ -16562,6 +16581,69 @@ mod tests {
             assert_eq!(
                 identity,
                 &MessageIdentity::Legacy(Some("msg_agent_2".into()))
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_live_prompt_reports_journal_id_before_settlement(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let connection = Rc::new(
+            FakeAgentConnection::new()
+                .with_agent_id("zepi-pi")
+                .on_user_message(|request, thread, mut cx| {
+                    async move {
+                        assert_eq!(
+                            request
+                                .meta
+                                .as_ref()
+                                .and_then(|meta| meta.get("zepiPromptLiveId"))
+                                .and_then(serde_json::Value::as_str),
+                            Some("zepi-live:prompt-1")
+                        );
+                        thread.update(&mut cx, |thread, cx| {
+                            thread
+                                .handle_session_update(
+                                    acp_v1::SessionUpdate::SessionInfoUpdate(
+                                        acp_v1::SessionInfoUpdate::new().meta(
+                                            acp_v1::Meta::from_iter([(
+                                                "zepiMessageSaved".into(),
+                                                serde_json::json!({"liveId": "zepi-live:prompt-1", "messageId": "saved-prompt"}),
+                                            )]),
+                                        ),
+                                    ),
+                                    cx,
+                                )
+                                .unwrap();
+                        })?;
+                        Ok(acp_v1::PromptResponse::new(acp_v1::StopReason::EndTurn))
+                    }
+                    .boxed_local()
+                }),
+        );
+
+        let thread = cx
+            .update(|cx| {
+                connection.new_session(project, PathList::new(&[Path::new(path!("/test"))]), cx)
+            })
+            .await
+            .unwrap();
+
+        thread
+            .update(cx, |thread, cx| thread.send_raw("Mark me live", cx))
+            .await
+            .unwrap();
+
+        thread.read_with(cx, |thread, _| {
+            let AgentThreadEntry::UserMessage(message) = &thread.entries()[0] else {
+                panic!("expected a user message")
+            };
+            assert_eq!(
+                thread.zepi_saved_message_id(&message.identity),
+                Some("saved-prompt")
             );
         });
     }
@@ -22472,6 +22554,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeAgentConnection {
         auth_methods: Vec<acp_v2::AuthMethod>,
+        agent_id: Option<&'static str>,
         supports_truncate: bool,
         sessions: Arc<parking_lot::Mutex<HashMap<acp_v2::SessionId, WeakEntity<AcpThread>>>>,
         set_title_calls: Rc<RefCell<Vec<SharedString>>>,
@@ -22492,6 +22575,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 auth_methods: Vec::new(),
+                agent_id: None,
                 supports_truncate: true,
                 on_user_message: None,
                 sessions: Arc::default(),
@@ -22501,6 +22585,11 @@ mod tests {
 
         fn without_truncate_support(mut self) -> Self {
             self.supports_truncate = false;
+            self
+        }
+
+        fn with_agent_id(mut self, id: &'static str) -> Self {
+            self.agent_id = Some(id);
             self
         }
 
@@ -22526,7 +22615,7 @@ mod tests {
 
     impl AgentConnection for FakeAgentConnection {
         fn agent_id(&self) -> AgentId {
-            AgentId::new("fake")
+            AgentId::new(self.agent_id.unwrap_or("fake"))
         }
 
         fn telemetry_id(&self) -> SharedString {
