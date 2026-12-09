@@ -177,20 +177,27 @@ impl From<&anyhow::Error> for ThreadError {
         let zepi_provider_failure = protocol_error
             .and_then(|error| error.data?.get("zepiProviderError")?.as_str())
             .and_then(acp_thread::zepi_provider_error_message);
+        let provider_message = protocol_error
+            .and_then(|error| error.data?.get("providerMessage")?.as_str());
+        let with_provider_message = |base: String| -> SharedString {
+            match provider_message {
+                Some(raw) => format!("{base}\n{raw}").into(),
+                None => base.into(),
+            }
+        };
         if error.is::<MaxOutputTokensError>() {
             Self::MaxOutputTokens
         } else if error.is::<NoModelConfiguredError>() {
             Self::NoModelSelected
         } else if let Some(auth_error) = AuthRequired::from_error(error) {
-            Self::AuthenticationRequired(
+            Self::AuthenticationRequired(with_provider_message(
                 zepi_provider_failure
                     .map(str::to_owned)
                     .or_else(|| auth_error.description.clone())
-                    .unwrap_or_else(|| auth_error.to_string())
-                    .into(),
-            )
+                    .unwrap_or_else(|| auth_error.to_string()),
+            ))
         } else if let Some(message) = zepi_provider_failure {
-            Self::ProviderRejection { message: message.into() }
+            Self::ProviderRejection { message: with_provider_message(message.to_owned()) }
         } else if let Some(lm_error) = error.downcast_ref::<LanguageModelCompletionError>() {
             use LanguageModelCompletionError::*;
             match lm_error {
@@ -5267,6 +5274,19 @@ pub(crate) mod tests {
             ThreadError::from(&error),
             ThreadError::ProviderRejection { message }
                 if message == "Could not reach the model provider: connection refused (ECONNREFUSED)."
+        ));
+    }
+
+    #[test]
+    fn test_zepi_provider_failure_appends_provider_message() {
+        let error = anyhow!(acp_v2::Error::internal_error().data(json!({
+            "zepiProviderError": "provider_error",
+            "providerMessage": "opencode-go API error (403): RegionError",
+        })));
+        assert!(matches!(
+            ThreadError::from(&error),
+            ThreadError::ProviderRejection { message }
+            if message == "The model provider could not complete the request.\nopencode-go API error (403): RegionError"
         ));
     }
 

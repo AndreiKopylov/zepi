@@ -123,6 +123,9 @@ scripts\build-installer.ps1        :: builds release binaries and packages match
   integrity, preventing writes to the normal user profile and causing `EPERM` on the extensions
   lock. Use `icacls <exe> /setintegritylevel M` if needed, then restart Zepi normally; this may
   refresh inherited file permissions. Do not change the user's profile ACL or run Zepi elevated.
+- Replace installed binaries only after a full Zepi exit (check `zepi`/`agent` processes first),
+  then launch once. Overlapping instances overwrite the last-session record, so the next start
+  restores a welcome-only session and the open projects appear lost (they stay in Recents).
 - Excel holds open xlsx files with a sharing lock: writes fail with os error 32 and surface as the
   stock "Failed to save" prompt.
 - gpui caches textures globally by `Image.id`: slides/word rasters carry a per-view `image_tag`,

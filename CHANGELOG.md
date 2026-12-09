@@ -18,6 +18,11 @@ All notable changes to Zepi are documented here. The format follows
 - Fix "unknown session id" failures when sending a message in an open pi thread: the session is
   reopened once and the prompt retried instead of failing the turn. Reopening a thread also no
   longer picks up a session whose close is still in flight, which caused the failure.
+- Report region and permission blocks (for example a model not available in your country) as
+  provider errors instead of a false "Authentication Required" with the empty authenticate screen.
+  Authentication is now claimed only on credential signals such as 401 or an invalid API key.
+- Show the model provider's own error text on provider failure cards, so the real reason is
+  visible without digging into the session journal.
 
 ## [0.0.15] - 2026-12-06
 
