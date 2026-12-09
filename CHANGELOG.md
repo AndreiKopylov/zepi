@@ -13,6 +13,12 @@ All notable changes to Zepi are documented here. The format follows
 - Use **Mark Selection** on the prompt you just sent while the agent is still answering.
   Previously only prompts from finished turns could be marked.
 
+### Fixed
+
+- Fix "unknown session id" failures when sending a message in an open pi thread: the session is
+  reopened once and the prompt retried instead of failing the turn. Reopening a thread also no
+  longer picks up a session whose close is still in flight, which caused the failure.
+
 ## [0.0.15] - 2026-12-06
 
 ### Added
