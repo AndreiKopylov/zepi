@@ -18,6 +18,8 @@ All notable changes to Zepi are documented here. The format follows
 - Updated the Zed base to [1.32.0](https://zed.dev/releases/stable/1.32.0) for faster editor and
   panel rendering, more responsive project search, and lower memory use in large projects.
   The update also fixes GPU memory leaks in the image viewer without removing region attachments.
+- Updated the bundled [pi agent to 1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0),
+  with support for stateless MCP servers and fixes for Windows shell launching.
 
 ### Fixed
 
