@@ -1738,7 +1738,7 @@ test('pi provider retries report progress, settle once and remain cancellable', 
   for(const outcome of ['recovered','failed','cancelled']) {
     const h=await harness([
       ()=>{throw new Error('servers are currently busy: private-response');},
-      ()=>{if(outcome==='failed')throw new Error('ECONNREFUSED: private-response');return 'Recovered after busy response.';},
+      ()=>{if(outcome==='failed')throw new Error('ECONNREFUSED: connection refused');return 'Recovered after busy response.';},
       ()=> 'New turn after cancellation.',
     ], {setup:async cwd=>{
       const path=join(cwd,'settings.json'),settings=JSON.parse(await readFile(path,'utf8'));
@@ -1751,7 +1751,10 @@ test('pi provider retries report progress, settle once and remain cancellable', 
         .flatMap(({update})=>update.sessionUpdate==='session_info_update' && update._meta && 'zepiRetry' in update._meta
           ? [update._meta.zepiRetry] : []);
       const failure=outcome==='failed'?assert.rejects(pending,(error: {data?: unknown})=>{
-        assert.deepEqual(error.data,{errorKind:'provider_error',message:'provider error',zepiProviderError:'econnrefused'});
+        assert.deepEqual(error.data,{
+          errorKind:'provider_error',message:'provider error',zepiProviderError:'econnrefused',
+          providerMessage:'Error: ECONNREFUSED: connection refused',
+        });
         return true;
       }):undefined;
       if(outcome==='cancelled') {
