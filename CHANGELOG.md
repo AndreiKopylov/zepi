@@ -13,6 +13,12 @@ All notable changes to Zepi are documented here. The format follows
 - Use **Mark Selection** on the prompt you just sent while the agent is still answering.
   Previously only prompts from finished turns could be marked.
 
+### Changed
+
+- Updated the Zed base to [1.32.0](https://zed.dev/releases/stable/1.32.0) for faster editor and
+  panel rendering, more responsive project search, and lower memory use in large projects.
+  The update also fixes GPU memory leaks in the image viewer without removing region attachments.
+
 ### Fixed
 
 - Fix "unknown session id" failures when sending a message in an open pi thread: the session is
