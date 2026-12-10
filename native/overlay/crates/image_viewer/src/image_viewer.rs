@@ -124,10 +124,6 @@ fn supports_region_selection(image: &gpui::Image) -> bool {
     )
 }
 
-struct DisplayedImage {
-    source_image: Arc<gpui::Image>,
-    render_image: Arc<RenderImage>,
-}
 #[derive(Default)]
 struct ImageViewerAssetClaims(HashMap<u64, usize>);
 
