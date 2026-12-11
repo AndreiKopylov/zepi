@@ -19,6 +19,8 @@ All notable changes to Zepi are documented here. The format follows
 
 - Fix a false "already open in another Zepi window or process" error when restoring a pi task
   after restarting Zepi on Windows. The task remains protected if the previous agent is still running.
+- Show the active empty pi chat in the thread sidebar as **New pi thread**, even after clearing
+  the composer. Empty drafts still stay out of saved history.
 
 ## [0.0.16] - 2026-12-11
 
