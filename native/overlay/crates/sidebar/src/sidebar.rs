@@ -1575,6 +1575,11 @@ impl Sidebar {
         let mw = multi_workspace.read(cx);
         let workspaces: Vec<_> = mw.workspaces().cloned().collect();
         let active_workspace = Some(mw.workspace().clone());
+        let active_panel = mw.workspace().read(cx).panel::<AgentPanel>(cx);
+        let active_pi_draft = active_panel
+            .as_ref()
+            .and_then(|panel| panel.read(cx).active_unsaved_pi_draft(cx));
+        let active_panel_thread_id = active_panel.and_then(|panel| panel.read(cx).active_thread_id(cx));
 
         let agent_server_store = workspaces
             .first()
@@ -1897,6 +1902,13 @@ impl Sidebar {
                     }
                 }
 
+                if is_active && let Some(draft) = &active_pi_draft {
+                    threads.push(make_thread_entry(
+                        draft.clone(),
+                        ThreadEntryWorkspace::Open(mw.workspace().clone()),
+                    ));
+                }
+
                 for thread in &mut threads {
                     if thread.draft.is_none() {
                         continue;
@@ -1916,10 +1928,6 @@ impl Sidebar {
                 // Keep empty drafts only while their thread is active; preserve
                 // drafts with content because they hold user-typed state.
                 let pending_activation = self.pending_thread_activation;
-                let active_panel_thread_id = active_workspace
-                    .as_ref()
-                    .and_then(|ws| ws.read(cx).panel::<AgentPanel>(cx))
-                    .and_then(|panel| panel.read(cx).active_thread_id(cx));
                 threads.retain(|thread| {
                     if thread.draft != Some(DraftKind::Empty) {
                         return true;
@@ -2049,7 +2057,9 @@ impl Sidebar {
                             thread_metadata_would_render_sidebar_row(metadata, &workspace, cx)
                         })
             };
-            let has_threads = has_visible_rows || has_stored_thread_rows;
+            let has_threads = has_visible_rows
+                || has_stored_thread_rows
+                || (is_collapsed && is_active && active_pi_draft.is_some());
 
             if !query.is_empty() {
                 let workspace_highlight_positions =

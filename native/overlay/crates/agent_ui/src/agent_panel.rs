@@ -41,7 +41,9 @@ use crate::terminal_thread_metadata_store::{
     TerminalThreadMetadata, TerminalThreadMetadataStore, compose_terminal_thread_title,
     normalize_terminal_custom_title, terminal_title_without_prefix,
 };
-use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore, ThreadMetadataStoreEvent};
+use crate::thread_metadata_store::{
+    ThreadId, ThreadMetadata, ThreadMetadataStore, ThreadMetadataStoreEvent,
+};
 use crate::{
     Agent, AgentInitialContent, AgentThreadSource, ExternalSourcePrompt, NewExternalAgentThread,
     NewNativeAgentThreadFromSummary,
@@ -3418,6 +3420,46 @@ impl AgentPanel {
             .root_thread(cx)
             .is_some_and(|thread| thread.read(cx).is_draft_thread())
             .then_some(draft.thread_id)
+    }
+
+    /// Supplies a sidebar row without adding an empty draft to thread history.
+    pub fn active_unsaved_pi_draft(&self, cx: &App) -> Option<ThreadMetadata> {
+        let active = self.active_conversation_view()?;
+        if self.draft_thread.as_ref() != Some(active) {
+            return None;
+        }
+        let draft = active.read(cx);
+        let agent_id = draft.agent_key().id();
+        let thread_id = draft.thread_id;
+        if agent_id.as_ref() != "zepi-pi"
+            || draft
+                .root_thread(cx)
+                .is_some_and(|thread| !thread.read(cx).is_draft_thread())
+            || ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entry(thread_id)
+                .is_some()
+        {
+            return None;
+        }
+        let project = self.project.read(cx);
+        let worktree_paths = project.worktree_paths(cx);
+        if worktree_paths.is_empty() || project.is_via_collab() {
+            return None;
+        }
+        Some(ThreadMetadata {
+            thread_id,
+            session_id: None,
+            agent_id,
+            title: None,
+            title_override: None,
+            updated_at: Utc::now(),
+            created_at: None,
+            interacted_at: None,
+            worktree_paths,
+            remote_connection: project.remote_connection_options(cx).cloned(),
+            archived: false,
+        })
     }
 
     pub fn active_terminal_id(&self) -> Option<TerminalId> {
@@ -9136,6 +9178,51 @@ mod tests {
         send_message(panel, cx);
 
         (session_id, thread_id)
+    }
+
+    #[gpui::test]
+    async fn test_active_pi_draft_supplies_sidebar_metadata_without_saving(cx: &mut TestAppContext) {
+        let (panel, mut cx) = setup_panel(cx).await;
+        let connection = StubAgentConnection::new().with_agent_id(AgentId::new("zepi-pi"));
+        let thread_id = panel.update_in(&mut cx, |panel, window, cx| {
+            panel.open_draft_with_server(Rc::new(StubAgentServer::zepi(connection)), window, cx);
+            let draft = panel.active_unsaved_pi_draft(cx).unwrap();
+            assert!(draft.is_draft());
+            assert_eq!(Some(draft.thread_id), panel.active_thread_id(cx));
+            draft.thread_id
+        });
+        cx.run_until_parked();
+
+        let editor = panel.read_with(&cx, |panel, cx| {
+            panel
+                .active_thread_view(cx)
+                .unwrap()
+                .read(cx)
+                .message_editor
+                .clone()
+        });
+        for (text, saved) in [("unsent text", true), ("", false)] {
+            editor.update_in(&mut cx, |editor, window, cx| {
+                editor.set_text(text, window, cx);
+            });
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(crate::conversation_view::DRAFT_PROMPT_PERSIST_DEBOUNCE);
+            cx.run_until_parked();
+            panel.read_with(&cx, |panel, cx| {
+                let store = ThreadMetadataStore::global(cx);
+                assert_eq!(store.read(cx).entry(thread_id).is_some(), saved);
+                assert_eq!(
+                    panel.active_unsaved_pi_draft(cx).map(|draft| draft.thread_id),
+                    (!saved).then_some(thread_id)
+                );
+            });
+        }
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.set_base_view(BaseView::Uninitialized, false, window, cx);
+            assert!(panel.active_unsaved_pi_draft(cx).is_none());
+        });
     }
 
     #[gpui::test]
