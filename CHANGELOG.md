@@ -6,6 +6,15 @@ All notable changes to Zepi are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Show average model output speed in tokens per second for a completed pi turn in the context
+  tooltip. The measurement includes provider wait time and excludes time spent running tools.
+
+### Changed
+
+- Keep the context indicator visible in empty pi chats and place it closer to the model selector.
+
 ### Fixed
 
 - Fix a false "already open in another Zepi window or process" error when restoring a pi task

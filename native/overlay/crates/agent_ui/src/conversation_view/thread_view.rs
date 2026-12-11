@@ -6821,17 +6821,34 @@ impl ThreadView {
 
     fn render_token_usage(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let thread = self.thread.read(cx);
-        let usage = thread.token_usage()?;
+        let is_pi = self.agent_id.as_ref() == "zepi-pi";
+        let reported_usage = thread.token_usage();
+        let empty_usage = acp_thread::TokenUsage::default();
+        let usage = reported_usage.or(is_pi.then_some(&empty_usage))?;
         let show_split = self.supports_split_token_display(cx);
-
-        let cost_label = thread.cost().map(|cost| {
-            let precision = if cost.amount > 0.0 && cost.amount < 0.01 {
-                4
-            } else {
-                2
-            };
-            format!("{:.prec$} {}", cost.amount, cost.currency, prec = precision)
+        let turn = thread.zepi_turn();
+        let output_rate_label = is_pi.then(|| {
+            match turn
+                .model_tokens_per_second
+                .filter(|_| turn.status == acp_thread::ZepiTurnStatus::Completed)
+            {
+                Some(0) => "<1 tok/s".into(),
+                Some(rate) => format!("{rate} tok/s"),
+                None => "— tok/s".into(),
+            }
         });
+
+        let cost_label = thread
+            .cost()
+            .map(|cost| {
+                let precision = if cost.amount > 0.0 && cost.amount < 0.01 {
+                    4
+                } else {
+                    2
+                };
+                format!("{:.prec$} {}", cost.amount, cost.currency, prec = precision)
+            })
+            .or_else(|| (is_pi && reported_usage.is_none()).then(|| "—".into()));
 
         let progress_color = |ratio: f32| -> Hsla {
             if ratio >= 0.85 {
@@ -6842,7 +6859,11 @@ impl ThreadView {
         };
 
         let used = crate::humanize_token_count(usage.used_tokens);
-        let max = crate::humanize_token_count(usage.max_tokens);
+        let max = if is_pi && usage.max_tokens == 0 {
+            "—".into()
+        } else {
+            crate::humanize_token_count(usage.max_tokens)
+        };
         let input_tokens_label = crate::humanize_token_count(usage.input_tokens);
         let output_tokens_label = crate::humanize_token_count(usage.output_tokens);
 
@@ -6908,6 +6929,7 @@ impl ThreadView {
                 let project_entry_ids = project_entry_ids.clone();
                 let workspace = workspace.clone();
                 let cost_label = cost_label.clone();
+                let output_rate_label = output_rate_label.clone();
                 cx.new(move |_cx| TokenUsageTooltip {
                     percentage,
                     used,
@@ -6918,6 +6940,7 @@ impl ThreadView {
                     output_max: output_max_label,
                     show_split,
                     cost_label,
+                    output_rate_label,
                     separator_color: tooltip_separator_color,
                     global_agents_md_loaded,
                     project_rules_count,
@@ -6996,15 +7019,11 @@ impl ThreadView {
                     .id("circular_progress_tokens")
                     .mt_px()
                     .mr_1()
+                    .when(is_pi, |this| this.mr(px(-2.5)))
                     .child(
-                        CircularProgress::new(
-                            usage.used_tokens as f32,
-                            usage.max_tokens as f32,
-                            ring_size,
-                            cx,
-                        )
-                        .stroke_width(stroke_width)
-                        .progress_color(progress_color(progress_ratio)),
+                        CircularProgress::new(progress_ratio, 1.0, ring_size, cx)
+                            .stroke_width(stroke_width)
+                            .progress_color(progress_color(progress_ratio)),
                     )
                     .hoverable_tooltip(build_tooltip)
                     .into_any_element(),
@@ -7948,6 +7967,7 @@ struct TokenUsageTooltip {
     output_max: String,
     show_split: bool,
     cost_label: Option<String>,
+    output_rate_label: Option<String>,
     separator_color: Color,
     global_agents_md_loaded: bool,
     project_rules_count: usize,
@@ -7967,6 +7987,7 @@ impl Render for TokenUsageTooltip {
         let output_max = self.output_max.clone();
         let show_split = self.show_split;
         let cost_label = self.cost_label.clone();
+        let output_rate_label = self.output_rate_label.clone();
         let global_agents_md_loaded = self.global_agents_md_loaded;
         let project_rules_count = self.project_rules_count;
         let project_entry_ids = self.project_entry_ids.clone();
@@ -8013,22 +8034,25 @@ impl Render for TokenUsageTooltip {
                             ),
                     )
                 })
-                .when_some(cost_label, |this, cost_label| {
-                    this.child(
-                        v_flex()
-                            .mt_1p5()
-                            .pt_1p5()
-                            .gap_0p5()
-                            .border_t_1()
-                            .border_color(cx.theme().colors().border_variant)
-                            .child(
-                                Label::new("Cost")
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
+                .children(
+                    [("Output speed", output_rate_label), ("Cost", cost_label)]
+                        .into_iter()
+                        .filter_map(|(title, value)| {
+                            let value = value?;
+                            Some(
+                                v_flex()
+                                    .mt_1p5()
+                                    .pt_1p5()
+                                    .gap_0p5()
+                                    .border_t_1()
+                                    .border_color(cx.theme().colors().border_variant)
+                                    .child(
+                                        Label::new(title).color(Color::Muted).size(LabelSize::Small),
+                                    )
+                                    .child(Label::new(value)),
                             )
-                            .child(Label::new(cost_label)),
-                    )
-                })
+                        }),
+                )
                 .when(
                     global_agents_md_loaded || project_rules_count > 0,
                     move |this| {

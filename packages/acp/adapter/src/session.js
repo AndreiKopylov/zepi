@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {resolve} from "node:path";
 import {homedir} from "node:os";
 import {appendZepiEntry} from "./session-persistence.js";
-import {TURN_RECORD, savedTurnState, terminalTurnStatus} from "./turn-state.js";
+import {TURN_RECORD, savedTurnState, settledTurnState} from "./turn-state.js";
 import { methods, } from "@agentclientprotocol/sdk";
 import { adapterError, classifyPreflight, isRequestError, unexpectedError } from "./errors.js";
 import { applyConfig, modelDiscoveryPreferences, modelOption, thinkingLevelOption, } from "./config.js";
@@ -305,13 +305,13 @@ export class PiSession {
         if (configId === "model") this.publishUsage(true);
         return result.configOptions;
     }
-    finish(turn, outcome) {
+    finish(turn, outcome, messages) {
         if (turn.completed)
             return;
         const held = this.fileLinks.flush();
         if (held) this.enqueue({ sessionUpdate: "agent_message_chunk", messageId: this.liveAssistantId, content: { type: "text", text: held } });
         this.liveAssistantId = undefined;
-        const state = {version: 1, id: turn.zepiId, status: terminalTurnStatus(outcome)};
+        const state = settledTurnState(turn.zepiId, outcome, messages);
         try {
             this.ownership?.check();
             appendZepiEntry(this.manager, TURN_RECORD, state);
@@ -319,6 +319,7 @@ export class PiSession {
             // A result that cannot be retained is not a recoverable success.
             outcome = {error: this.ownership?.signal.aborted ? this.ownership.signal.reason : unexpectedError(error)};
             state.status = "failed";
+            delete state.modelTokensPerSecond;
         }
         this.publishTurnState(state);
         turn.diagnosticOpen = false;
@@ -554,7 +555,7 @@ export class PiSession {
             const terminal = terminalAssistant(messages);
             const stopReason = stopReasonFor(terminal, turn.controller.signal.aborted || turn.piAborted);
             this.discardOrphanedSteering();
-            this.finish(turn, { response: { stopReason, usage: promptUsage(messages) } });
+            this.finish(turn, { response: { stopReason, usage: promptUsage(messages) } }, messages);
         }
         catch (error) {
             if (this.pumpFailure !== undefined)

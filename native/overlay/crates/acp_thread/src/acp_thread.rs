@@ -8054,7 +8054,11 @@ impl AcpThread {
         };
         self.clear_completed_plan_entries(cx);
         self.had_error = false;
-        self.zepi_turn = ZepiTurnState {version: 1, id: Some(Uuid::new_v4().to_string()), status: ZepiTurnStatus::Running};
+        self.zepi_turn = ZepiTurnState {
+            id: Some(Uuid::new_v4().to_string()),
+            status: ZepiTurnStatus::Running,
+            ..Default::default()
+        };
         self.local_execution_error = None;
 
         let (tx, rx) = oneshot::channel();
@@ -24023,11 +24027,15 @@ mod tests {
         let thread = cx.update(|cx| connection.new_session(project, PathList::new(&[Path::new(path!("/test"))]), cx)).await.unwrap();
         for (status, failed) in [("failed", true), ("completed", false), ("interrupted", false)] {
             thread.update(cx, |thread, cx| {
+                let mut state = serde_json::json!({"version":1,"id":"restored","status":status});
+                if status == "completed" {
+                    state["modelTokensPerSecond"] = 40.into();
+                }
                 thread.handle_session_update(acp::SessionUpdate::SessionInfoUpdate(
-                    acp::SessionInfoUpdate::new().meta(acp::Meta::from_iter([("zepiTurn".into(),
-                        serde_json::json!({"version":1,"id":"restored","status":status}))]))), cx).unwrap();
+                    acp::SessionInfoUpdate::new().meta(acp::Meta::from_iter([("zepiTurn".into(), state)]))), cx).unwrap();
                 assert_eq!(thread.had_error(), failed);
                 assert_eq!(thread.zepi_turn().id.as_deref(), Some("restored"));
+                assert_eq!(thread.zepi_turn().model_tokens_per_second, (status == "completed").then_some(40));
             });
         }
         thread.update(cx, |thread, cx| {
