@@ -1611,7 +1611,7 @@ impl Sidebar {
             let agent = Agent::from(agent_id.clone());
             let icon = match agent {
                 Agent::NativeAgent => IconName::ZedAgent,
-                Agent::Custom { .. } => IconName::Terminal,
+                Agent::Custom { .. } => IconName::Thread,
 
                 _ => IconName::ZedAgent,
             };

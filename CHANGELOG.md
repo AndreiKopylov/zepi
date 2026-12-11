@@ -14,6 +14,8 @@ All notable changes to Zepi are documented here. The format follows
 ### Changed
 
 - Keep the context indicator visible in empty pi chats and place it closer to the model selector.
+- Use a chat icon instead of a terminal icon for agent threads without an agent icon. Loaded pi
+  threads still show the pi logo when no status indicator is active.
 
 ### Fixed
 
