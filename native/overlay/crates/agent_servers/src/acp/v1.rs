@@ -62,6 +62,7 @@ async fn close_session_and_drain(
     dispatch_tx: &mpsc::UnboundedSender<ForegroundWork>,
 ) -> Result<()> {
     if supports_close {
+        log::info!("[acp] sending session/close for {}", session_id.0);
         connection
             .send_request(acp::CloseSessionRequest::new(acp::SessionId::new(
                 session_id.0,
@@ -71,6 +72,10 @@ async fn close_session_and_drain(
             .log_err();
     }
     drain_foreground_queue(dispatch_tx).await
+}
+
+fn acp_error_kind(error: &agent_client_protocol::Error) -> Option<&str> {
+    error.data.as_ref()?.get("errorKind")?.as_str()
 }
 
 pub struct AcpConnection {
@@ -891,6 +896,8 @@ impl AcpConnection {
                 session_modes,
                 config_options,
                 default_config_task,
+                releasing: false,
+                reopen_request: None,
                 _release_subscription: release_subscription,
             },
         );
@@ -947,7 +954,13 @@ impl AcpConnection {
             return;
         }
 
+        log::info!(
+            "[acp] releasing session {} after thread {:?} release",
+            session_id.0,
+            thread.entity_id()
+        );
         if let Some(session) = self.sessions.borrow_mut().get_mut(&session_id) {
+            session.releasing = true;
             session.default_config_task.take();
         }
 
@@ -1004,6 +1017,7 @@ impl AcpConnection {
         work_dirs: PathList,
         title: Option<SharedString>,
         replays_history: bool,
+        mcp_servers: Vec<acp::McpServer>,
         rpc_call: impl FnOnce(
             ConnectionTo<Agent>,
             acp_v2::SessionId,
@@ -1047,6 +1061,7 @@ impl AcpConnection {
                         work_dirs,
                         title,
                         replays_history,
+                        mcp_servers,
                         rpc_call,
                         cx,
                     )
@@ -1055,10 +1070,22 @@ impl AcpConnection {
             });
         }
 
+        if self
+            .sessions
+            .borrow()
+            .get(&session_id)
+            .is_some_and(|session| session.releasing)
+        {
+            log::info!(
+                "[acp] session {} reopens with a fresh thread while its release is in flight",
+                session_id.0
+            );
+        }
         let previous_thread = self
             .sessions
             .borrow()
             .get(&session_id)
+            .filter(|session| !session.releasing)
             .map(|session| session.thread.clone());
         if let Some(thread) = previous_thread {
             if let Some(thread) = thread.upgrade() {
@@ -1072,6 +1099,7 @@ impl AcpConnection {
                 work_dirs,
                 title,
                 replays_history,
+                mcp_servers,
                 rpc_call,
                 cx,
             );
@@ -1121,6 +1149,13 @@ impl AcpConnection {
             None,
             cx,
         );
+        if let Some(session) = self.sessions.borrow_mut().get_mut(&session_id) {
+            session.reopen_request = Some(
+                directories
+                    .clone()
+                    .into_resume_session_request(session_id.clone(), mcp_servers),
+            );
+        }
 
         // The connection owns this task, so retaining the thread (which owns the
         // connection) here would keep both alive after all callers abandon the load.
@@ -1513,6 +1548,8 @@ fn zepi_send_next(&self, params: acp_v2::PromptRequest, cx: &mut App) -> Task<Re
         cx.spawn(async move |cx| {
             let (response_sender, response_received) = futures::channel::oneshot::channel();
             let (registered, registration_finished) = futures::channel::oneshot::channel();
+            let reopen_directories = directories.clone();
+            let reopen_mcp = mcp_servers.clone();
             let mut request = directories.into_new_session_request(mcp_servers);
             if sends_initial_config_options {
                 // The default-application pass below still runs, so defaults the agent ignored
@@ -1681,14 +1718,19 @@ fn zepi_send_next(&self, params: acp_v2::PromptRequest, cx: &mut App) -> Task<Re
 
             cx.update(|cx| {
                 self.register_session(
-                    session_id,
+                    session_id.clone(),
                     &thread,
                     None,
                     modes,
                     config_options,
                     default_config_task,
                     cx,
-                )
+                );
+                if let Some(session) = self.sessions.borrow_mut().get_mut(&session_id) {
+                    session.reopen_request = Some(
+                        reopen_directories.into_resume_session_request(session_id, reopen_mcp),
+                    );
+                }
             });
 
             registered
@@ -1741,6 +1783,7 @@ fn zepi_send_next(&self, params: acp_v2::PromptRequest, cx: &mut App) -> Task<Re
             work_dirs,
             title,
             true,
+            mcp_servers.clone(),
             move |connection, session_id, directories, applied| {
                 Box::pin(async move {
                     let response = ordered_response(
@@ -1785,6 +1828,7 @@ fn zepi_send_next(&self, params: acp_v2::PromptRequest, cx: &mut App) -> Task<Re
             work_dirs,
             title,
             false,
+            mcp_servers.clone(),
             move |connection, session_id, directories, applied| {
                 Box::pin(async move {
                     let response = ordered_response(
@@ -1913,7 +1957,7 @@ fn zepi_send_next(&self, params: acp_v2::PromptRequest, cx: &mut App) -> Task<Re
             session.suppress_abort_err = false;
         }
         cx.foreground_executor().spawn(async move {
-            let result = conn.send_request(params).block_task().await;
+            let result = conn.send_request(params.clone()).block_task().await;
 
             let mut suppress_abort_err = false;
 
@@ -1924,7 +1968,27 @@ fn zepi_send_next(&self, params: acp_v2::PromptRequest, cx: &mut App) -> Task<Re
 
             match result {
                 Ok(response) => Ok(response),
-                Err(err) => {
+                Err(mut err) => {
+                    // The adapter may have closed the session behind a stale view; the
+                    // journal survives, so reopen once without replay and retry.
+                    if acp_error_kind(&err) == Some("unknown_session") {
+                        let reopen = sessions
+                            .borrow()
+                            .get(&session_id)
+                            .and_then(|session| session.reopen_request.clone());
+                        if let Some(reopen) = reopen {
+                            log::warn!(
+                                "[acp] session {} unknown at prompt; reopening once",
+                                session_id.0
+                            );
+                            if conn.send_request(reopen).block_task().await.is_ok() {
+                                match conn.send_request(params.clone()).block_task().await {
+                                    Ok(response) => return Ok(response),
+                                    Err(retry_err) => err = retry_err,
+                                }
+                            }
+                        }
+                    }
                     if err.code != ErrorCode::InternalError {
                         anyhow::bail!(err)
                     }
@@ -2680,7 +2744,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::super::*;
     use super::*;
@@ -2818,6 +2882,112 @@ mod tests {
                     .suppress_abort_err
             );
         }
+    }
+
+    #[gpui::test]
+    async fn prompt_unknown_session_reopens_once_and_retries(cx: &mut gpui::TestAppContext) {
+        init_settings_test(cx);
+
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/", serde_json::json!({ "a": {} })).await;
+        let project = project::Project::test(fs, [std::path::Path::new("/a")], cx).await;
+        let mut harness = test_support::connect_fake_acp_connection(project.clone(), cx).await;
+        let prompt_attempts = Arc::new(AtomicUsize::new(0));
+        let resume_attempts = Arc::new(AtomicUsize::new(0));
+        let always_unknown = Arc::new(AtomicBool::new(false));
+        let (client_transport, agent_transport) = agent_client_protocol::Channel::duplex();
+        let _agent_io_task = cx.background_spawn(
+            Agent
+                .v1()
+                .name("prompt-reopen-test-agent")
+                .on_receive_request(
+                    async move |_request: acp::NewSessionRequest, responder, _cx| {
+                        responder.respond(acp::NewSessionResponse::new("reopen-session"))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    {
+                        let resume_attempts = resume_attempts.clone();
+                        async move |_request: acp::ResumeSessionRequest, responder, _cx| {
+                            resume_attempts.fetch_add(1, Ordering::SeqCst);
+                            responder.respond(acp::ResumeSessionResponse::new())
+                        }
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    {
+                        let prompt_attempts = prompt_attempts.clone();
+                        let always_unknown = always_unknown.clone();
+                        async move |_request: acp::PromptRequest, responder, _cx| {
+                            let attempt = prompt_attempts.fetch_add(1, Ordering::SeqCst);
+                            if always_unknown.load(Ordering::SeqCst) || attempt == 0 {
+                                responder.respond_with_error(
+                                    agent_client_protocol::Error::new(
+                                        ErrorCode::InvalidParams,
+                                        "Invalid params",
+                                    )
+                                    .data(serde_json::json!({
+                                        "errorKind": "unknown_session",
+                                        "message": "unknown session id"
+                                    })),
+                                )
+                            } else {
+                                responder
+                                    .respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
+                            }
+                        }
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_to(agent_transport),
+        );
+        let (connection_tx, connection_rx) = futures::channel::oneshot::channel();
+        let _client_io_task = cx.background_spawn(connect_client_future(
+            "prompt-reopen-test-client",
+            client_transport,
+            harness.connection.dispatch_tx.clone(),
+            connection_tx,
+            futures::future::pending(),
+        ));
+        Rc::get_mut(&mut harness.connection)
+            .expect("test harness should own the only ACP connection handle")
+            .connection = connection_rx.await.expect("receive SDK connection");
+
+        let thread = cx
+            .update(|cx| {
+                harness.connection.clone().new_session(
+                    project,
+                    PathList::new(&[std::path::PathBuf::from("/a")]),
+                    cx,
+                )
+            })
+            .await
+            .expect("registered session");
+        let session_id = thread.read_with(cx, |thread, _| thread.session_id().clone());
+        cx.update(|cx| {
+            harness.connection.prompt(
+                acp_v2::PromptRequest::new(session_id.clone(), vec!["Hello".into()]),
+                cx,
+            )
+        })
+        .await
+        .expect("unknown session must be reopened and the prompt retried");
+        assert_eq!(prompt_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(resume_attempts.load(Ordering::SeqCst), 1);
+
+        always_unknown.store(true, Ordering::SeqCst);
+        cx.update(|cx| {
+            harness.connection.prompt(
+                acp_v2::PromptRequest::new(session_id.clone(), vec!["Hello".into()]),
+                cx,
+            )
+        })
+        .await
+        .expect_err("a second unknown session must not loop");
+        assert_eq!(prompt_attempts.load(Ordering::SeqCst), 4);
+        assert_eq!(resume_attempts.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -6792,6 +6962,7 @@ mod tests {
                     PathList::new(&[std::path::Path::new("/a")]),
                     None,
                     false,
+                    Vec::new(),
                     {
                         let returned = returned.clone();
                         |_, _, _, _| {
@@ -7145,6 +7316,7 @@ mod tests {
                     PathList::new(&[std::path::Path::new("/a")]),
                     None,
                     false,
+                    Vec::new(),
                     move |_, _, _, _| {
                         async move {
                             Ok(SessionConfigResponse {
@@ -7194,6 +7366,7 @@ mod tests {
                     PathList::new(&[std::path::Path::new("/a")]),
                     None,
                     false,
+                    Vec::new(),
                     move |_, _, _, _| {
                         async move {
                             Ok(SessionConfigResponse {
@@ -8692,6 +8865,8 @@ exit 7
                 session_modes: None,
                 config_options: None,
                 default_config_task: None,
+                releasing: false,
+                reopen_request: None,
                 _release_subscription: Subscription::new(|| {}),
             },
         );
@@ -9781,6 +9956,7 @@ exit 7
                     PathList::new(&[std::path::Path::new("/a")]),
                     None,
                     false,
+                    Vec::new(),
                     {
                         let dispatch_tx = connection.dispatch_tx.clone();
                         let updated_options = updated_options.clone();
@@ -10150,6 +10326,7 @@ exit 7
                 work_dirs.clone(),
                 None,
                 false,
+                Vec::new(),
                 {
                     let dispatch_tx = connection.dispatch_tx.clone();
                     move |_, session_id, _, _| {
@@ -10330,7 +10507,7 @@ exit 7
         let thread = cx.update(|cx| connection.clone().new_session(project, dirs, cx)).await.unwrap();
         thread.read_with(cx, |thread, _| {
             assert_eq!(thread.available_commands().len(), 1);
-            assert_eq!(thread.available_commands()[0].name, "name");
+            assert_eq!(thread.available_commands()[0].name(), "name");
         });
     }
 

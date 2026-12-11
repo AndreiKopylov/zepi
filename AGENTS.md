@@ -1,7 +1,7 @@
 # AGENTS.md — zepi
 
-Windows port of zepi: an AI workspace on top of Zed v1.31.0 (pin in `native/zed.json`) with the
-pi 1.8.0 agent (ACP) and office document viewers (xlsx with editing, docx, pptx) on vendored
+Windows port of zepi: an AI workspace on top of Zed v1.32.0 (pin in `native/zed.json`) with the
+pi 1.9.1 agent (ACP) and office document viewers (xlsx with editing, docx, pptx) on vendored
 crafts. Rust (gpui) + TypeScript (pi layer). See README.md for the human-readable intro.
 
 ## Repository layout
@@ -39,7 +39,7 @@ zepi/
 
 ## Stack
 
-- Native: Rust 1.100.0, Zed v1.31.0 (tarball by pin, sha256 verified), gpui; `release-fast` cargo
+- Native: Rust 1.100.0, Zed v1.32.0 (tarball by pin, sha256 verified), gpui; `release-fast` cargo
   profile (debug is unusable: laggy UI); `release-installer` (strip, thin-LTO) for the installer only;
   target dir outside the repo. Auto-update rides Zed's mechanism (GitHub releases/latest redirect,
   detached non-silent Inno installer). Version single source: `PRODUCT_VERSION` in `zepi_runtime.rs`.
@@ -123,6 +123,9 @@ scripts\build-installer.ps1        :: builds release binaries and packages match
   integrity, preventing writes to the normal user profile and causing `EPERM` on the extensions
   lock. Use `icacls <exe> /setintegritylevel M` if needed, then restart Zepi normally; this may
   refresh inherited file permissions. Do not change the user's profile ACL or run Zepi elevated.
+- Replace installed binaries only after a full Zepi exit (check `zepi`/`agent` processes first),
+  then launch once. Overlapping instances overwrite the last-session record, so the next start
+  restores a welcome-only session and the open projects appear lost (they stay in Recents).
 - Excel holds open xlsx files with a sharing lock: writes fail with os error 32 and surface as the
   stock "Failed to save" prompt.
 - gpui caches textures globally by `Image.id`: slides/word rasters carry a per-view `image_tag`,

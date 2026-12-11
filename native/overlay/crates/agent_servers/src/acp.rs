@@ -525,6 +525,8 @@ pub struct AcpSession {
     session_modes: Option<Rc<RefCell<acp::SessionModeState>>>,
     config_options: Option<ConfigOptions>,
     default_config_task: Option<Task<()>>,
+    releasing: bool,
+    reopen_request: Option<acp::ResumeSessionRequest>,
     _release_subscription: Subscription,
 }
 
@@ -960,6 +962,8 @@ fn apply_subagent_update(
             session_modes: None,
             config_options: Some(ConfigOptions::new(Rc::new(RefCell::new(Vec::new())))),
             default_config_task: None,
+            releasing: false,
+            reopen_request: None,
             _release_subscription: release_subscription,
         },
     );
