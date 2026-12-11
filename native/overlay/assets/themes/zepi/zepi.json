@@ -7,7 +7,7 @@
       "name": "Zepi Dark",
       "appearance": "dark",
       "style": {
-        "border": "#40434a",
+        "border": "#44474f",
         "border.variant": "#33353b",
         "border.focused": "#729fff",
         "border.selected": "#557cbd",
@@ -46,7 +46,7 @@
         "tab.active_background": "#233558",
         "search.match_background": "#74ade866",
         "search.active_match_background": "#e8af7466",
-        "panel.background": "#222428",
+        "panel.background": "#1e2023",
         "panel.focused_border": "#729fff",
         "pane.focused_border": "#557cbd",
         "scrollbar.thumb.background": "#aeb8c854",
