@@ -18,8 +18,12 @@ All notable changes to Zepi are documented here. The format follows
 - Updated the Zed base to [1.32.0](https://zed.dev/releases/stable/1.32.0) for faster editor and
   panel rendering, more responsive project search, and lower memory use in large projects.
   The update also fixes GPU memory leaks in the image viewer without removing region attachments.
-- Updated the bundled [pi agent to 1.9.0](https://github.com/earendil-works/pi/releases/tag/v1.9.0),
-  with support for stateless MCP servers and fixes for Windows shell launching.
+- Updated the bundled [pi agent to 1.9.1](https://github.com/earendil-works/pi/releases/tag/v1.9.1),
+  with stateless MCP support and fixes for shutdown hangs and leftover MCP processes on Windows.
+- Give Zepi Dark a Rider-inspired palette with a darker editor and agent composer, clearer
+  panels and active tabs, and syntax colors matched to Rider.
+- Run gridcraft tests in Windows CI and provide a manual workflow for the full `zepi_ui` suite.
+  The local UI test script now refuses to run against a stale native overlay.
 
 ### Fixed
 

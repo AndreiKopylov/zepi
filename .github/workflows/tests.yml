@@ -33,3 +33,15 @@ jobs:
         run: npm run test:runtime
       - name: native.py prepare units
         run: python scripts/test/test_native_prepare.py
+
+  gridcraft:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test gridcraft workspace
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $rust = (Get-Content native/zed.json -Raw | ConvertFrom-Json).rust
+          rustup toolchain install $rust --profile minimal
+          cargo "+$rust" test --workspace --locked --manifest-path native/overlay/vendor/gridcraft/Cargo.toml
