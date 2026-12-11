@@ -4,6 +4,38 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.16] - 2026-12-11
+
+### Added
+
+- Drag open file tabs out of the editor into other apps, such as File Explorer or a messenger.
+  Internal tab drags and drops into the composer are unchanged; untitled buffers stay internal.
+- Use **Mark Selection** on the prompt you just sent while the agent is still answering.
+  Previously only prompts from finished turns could be marked.
+
+### Changed
+
+- Updated the Zed base to [1.32.0](https://zed.dev/releases/stable/1.32.0) for faster editor and
+  panel rendering, more responsive project search, and lower memory use in large projects.
+  The update also fixes GPU memory leaks in the image viewer without removing region attachments.
+- Updated the bundled [pi agent to 1.9.1](https://github.com/earendil-works/pi/releases/tag/v1.9.1),
+  with stateless MCP support and fixes for shutdown hangs and leftover MCP processes on Windows.
+- Give Zepi Dark a Rider-inspired palette with a darker editor and agent composer, clearer
+  panels and active tabs, and syntax colors matched to Rider.
+- Run gridcraft tests in Windows CI and provide a manual workflow for the full `zepi_ui` suite.
+  The local UI test script now refuses to run against a stale native overlay.
+
+### Fixed
+
+- Fix "unknown session id" failures when sending a message in an open pi thread: the session is
+  reopened once and the prompt retried instead of failing the turn. Reopening a thread also no
+  longer picks up a session whose close is still in flight, which caused the failure.
+- Report region and permission blocks (for example a model not available in your country) as
+  provider errors instead of a false "Authentication Required" with the empty authenticate screen.
+  Authentication is now claimed only on credential signals such as 401 or an invalid API key.
+- Show the model provider's own error text on provider failure cards, so the real reason is
+  visible without digging into the session journal.
+
 ## [0.0.15] - 2026-12-06
 
 ### Added

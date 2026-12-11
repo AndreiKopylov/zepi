@@ -97,7 +97,16 @@ npm run check
 npm run test:acp        # Bun; unset OPENCODE_API_KEY first for a clean test environment
 npm run test:runtime
 .\scripts\win-check.cmd # link-free Rust check; optionally pass a crate name
+cargo test --workspace --locked --manifest-path native/overlay/vendor/gridcraft/Cargo.toml
+.\scripts\win-test-zepiui.cmd # full native UI unit suite; run native.py prepare first
 ```
+
+The `tests` workflow runs gridcraft in a separate job on pushes to `main`/`develop` and on pull
+requests. For the slower `zepi_ui` suite, run **Zepi UI tests** manually from `main` or `develop` in
+GitHub Actions. It requires a dedicated, isolated self-hosted Windows x64 runner labeled
+`zepi-native`, with the Windows build prerequisites above and the MSVC path expected by
+`win-test-zepiui.cmd`. The workflow installs the pinned Rust toolchain, prepares the overlay, and
+stages WebRTC and the MSVC shim. Do not expose this runner to untrusted pull request workflows.
 
 On Windows, use `npm run test:acp:node` only to diagnose ACP cases skipped on Bun.
 It runs the affected test files one at a time at BelowNormal priority and is not part of CI

@@ -18,9 +18,11 @@ export function createDeliveryLedger(pi:AgentSession, changed:(id:string,state:s
   const running = new Set<string>();
   const steering = new Map<string,Steering>();
   const enqueueContext = new AsyncLocalStorage<Steering>();
-  const promptContext = new AsyncLocalStorage<{prompt:PromptRequest['prompt']; entry?:string}>();
+  const promptContext = new AsyncLocalStorage<{prompt:PromptRequest['prompt']; entry?:string; liveId?:string}>();
+  let promptSaved:((liveId:string,entryId:string)=>void)|undefined;
   const invokeWithPrompt = async (params:PromptRequest, invoke:()=>Promise<PromptResponse>) => {
-    const context: NonNullable<ReturnType<typeof promptContext.getStore>> = {prompt:structuredClone(params.prompt)};
+    const liveId = params._meta?.zepiPromptLiveId;
+    const context: NonNullable<ReturnType<typeof promptContext.getStore>> = {prompt:structuredClone(params.prompt), liveId:typeof liveId==='string'?liveId:undefined};
     const response = await promptContext.run(context, invoke);
     if (context.entry && params._meta?.zepiPromptEntry === true)
       return {...response, _meta:{...response._meta, zepiPromptEntry:context.entry}};
@@ -82,7 +84,7 @@ export function createDeliveryLedger(pi:AgentSession, changed:(id:string,state:s
     if(message.role==='user') {
       const original=promptContext.getStore();
       if(item)recordPrompt(entry,item.prompt);
-      else if(original&&!original.entry){original.entry=entry;recordPrompt(entry,original.prompt);}
+      else if(original&&!original.entry){original.entry=entry;recordPrompt(entry,original.prompt);if(original.liveId)promptSaved?.(original.liveId,entry);}
     }
     if(item){
       messageOwners.delete(message);
@@ -92,6 +94,7 @@ export function createDeliveryLedger(pi:AgentSession, changed:(id:string,state:s
     return entry;
   };
   return {
+    onPromptSaved(cb:(liveId:string,entryId:string)=>void){promptSaved=cb;},
     dispose(){enqueueContext.disable();promptContext.disable();},
     turnEnded(){
       for(const item of [...steering.values()]) {

@@ -73,6 +73,9 @@ export class PiSession {
         this.ownership = options.ownership;
         this.supportsCompaction = options.supportsCompaction;
         this.onWedged = options.onWedged;
+        this.pi[Symbol.for("zepi.pi.delivery")]?.onPromptSaved((liveId, messageId) => {
+            this.enqueue({sessionUpdate: "session_info_update", _meta: {zepiMessageSaved: {liveId, messageId}}});
+        });
         const innerAfterToolCall = this.pi.agent.afterToolCall;
         this.pi.agent.afterToolCall = async (context, signal) => {
             const innerResult = innerAfterToolCall ? await innerAfterToolCall(context, signal) : undefined;

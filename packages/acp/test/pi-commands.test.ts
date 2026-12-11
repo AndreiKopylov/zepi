@@ -450,8 +450,7 @@ test("reload reports broken extensions, removes stale commands, and recovers nat
   } finally { await h.dispose(); }
 });
 
-// bun: pi asset/theme resolution differs; covered by test:acp:node.
-test("exports use pi formats, refuse overwrite and clean temporary files; changelog is bundled", {timeout: 30_000, skip:!!process.versions.bun}, async () => {
+test("exports use pi formats, refuse overwrite and clean temporary files; changelog is bundled", {timeout: 30_000}, async () => {
   const h = await harness();
   try {
     const a = await h.newTask();
@@ -773,6 +772,28 @@ test("/clone and /fork copy without a turn or notifications in the original chat
   } finally {await h.dispose();}
 });
 
+test('a live prompt reports its journal ID before the turn settles', {timeout: 20_000}, async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const h = await harness([async () => { await gate; return 'Answer.'; }]);
+  try {
+    const a = await h.newTask();
+    const turn = h.connection.agent.request(methods.agent.session.prompt, {
+      sessionId: a.sessionId, prompt: [{type: 'text', text: 'Mark me live'}],
+      _meta: {zepiPromptEntry: true, zepiPromptLiveId: 'zepi-live:prompt-1'},
+    });
+    const saved = () => h.updates.find(item => item.sessionId === a.sessionId &&
+      item.update.sessionUpdate === 'session_info_update' &&
+      (item.update._meta?.zepiMessageSaved as {liveId?: string} | undefined)?.liveId === 'zepi-live:prompt-1');
+    for (let i = 0; i < 200 && !saved(); i++) await new Promise(resolve => setImmediate(resolve));
+    const early = saved();
+    assert.ok(early, 'journal ID must arrive while the turn is running');
+    release();
+    const response = await turn;
+    assert.equal((early.update._meta!.zepiMessageSaved as {messageId: string}).messageId, response._meta?.zepiPromptEntry);
+  } finally { release(); await h.dispose(); }
+});
+
 test('native thread copy forks at the selected message ID and clones saved threads without sending', async () => {
   let choose = false;
   const h = await harness([() => 'First answer.', () => 'Second answer.'], {
@@ -1055,7 +1076,7 @@ test("all bundled pi commands are discoverable and native quit follows command j
   } finally {await h.dispose();}
 });
 
-test("sharing prepares a local artifact and cancellation never publishes", {skip:!!process.versions.bun}, async () => {
+test("sharing prepares a local artifact and cancellation never publishes", async () => {
   let selection='Export locally';
   let confirmations=0;
   const h=await harness([()=> 'Share fixture response'],{setup:async cwd=>{
@@ -1112,7 +1133,7 @@ test("bug reports use pi's local ZIP format and exclude transcript by default", 
   } finally {await h.dispose();}
 });
 
-test("Radius sharing and bug upload require confirmation and use pi payloads", {skip:!!process.versions.bun}, async t => {
+test("Radius sharing and bug upload require confirmation and use pi payloads", async t => {
   let allow=false, confirmations=0;
   const uploads:{url:string;body:unknown}[]=[];
   t.mock.method(globalThis,'fetch',async (input: string|URL|Request, init?:RequestInit) => {
@@ -1240,7 +1261,7 @@ test('pi extension UI mirrors native drafts and keeps widgets and controls sessi
   } finally {await h.dispose();}
 });
 
-test('pi custom component commands use the same ACP session and return to native conversation', {timeout:30_000, skip:!!process.versions.bun}, async()=>{
+test('pi custom component commands use the same ACP session and return to native conversation', {timeout:30_000}, async()=>{
   let child:ChildProcessWithoutNullStreams|undefined, exited:Promise<unknown>|undefined;
   let owner='',released=0;
   const h=await harness([],{
@@ -1287,7 +1308,7 @@ test('pi custom component commands use the same ACP session and return to native
   } finally {child?.kill();await h.dispose();}
 });
 
-test('native passive components rerender with width and status, and dispose on replace and reload', {timeout:30_000, skip:!!process.versions.bun}, async()=>{
+test('native passive components rerender with width and status, and dispose on replace and reload', {timeout:30_000}, async()=>{
   const actions:{sessionId:string;action:string;data:Record<string,any>}[]=[];
   const h=await harness([],{
     setup:async cwd=>{
@@ -1558,7 +1579,7 @@ test('pi extension shortcuts use native drafts and reject stale, repeated and cr
   }finally{await h.dispose();}
 });
 
-test('custom pi editors share native drafts, filter raw input, submit once and clean up on reload',{timeout:30_000, skip:!!process.versions.bun},async()=>{
+test('custom pi editors share native drafts, filter raw input, submit once and clean up on reload',{timeout:30_000},async()=>{
   const terminals=new Map<string,{child:ChildProcessWithoutNullStreams;exited:Promise<unknown>;output:string}>();
   const actions:{action:string;data:Record<string,any>}[]=[];
   let revision=1,text='中文 draft',generation='',mounted:string|undefined,released=0;
@@ -1716,7 +1737,7 @@ test('pi provider retries report progress, settle once and remain cancellable', 
   for(const outcome of ['recovered','failed','cancelled']) {
     const h=await harness([
       ()=>{throw new Error('servers are currently busy: private-response');},
-      ()=>{if(outcome==='failed')throw new Error('ECONNREFUSED: private-response');return 'Recovered after busy response.';},
+      ()=>{if(outcome==='failed')throw new Error('ECONNREFUSED: connection refused');return 'Recovered after busy response.';},
       ()=> 'New turn after cancellation.',
     ], {setup:async cwd=>{
       const path=join(cwd,'settings.json'),settings=JSON.parse(await readFile(path,'utf8'));
@@ -1729,7 +1750,10 @@ test('pi provider retries report progress, settle once and remain cancellable', 
         .flatMap(({update})=>update.sessionUpdate==='session_info_update' && update._meta && 'zepiRetry' in update._meta
           ? [update._meta.zepiRetry] : []);
       const failure=outcome==='failed'?assert.rejects(pending,(error: {data?: unknown})=>{
-        assert.deepEqual(error.data,{errorKind:'provider_error',message:'provider error',zepiProviderError:'econnrefused'});
+        assert.deepEqual(error.data,{
+          errorKind:'provider_error',message:'provider error',zepiProviderError:'econnrefused',
+          providerMessage:'Error: ECONNREFUSED: connection refused',
+        });
         return true;
       }):undefined;
       if(outcome==='cancelled') {

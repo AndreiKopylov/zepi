@@ -60,6 +60,8 @@ export function adapterError(kind, extras = {}) {
         data.field = extras.field;
     if ("details" in extras && extras.details !== undefined)
         data.details = extras.details;
+    if (typeof extras.providerMessage === "string")
+        data.providerMessage = extras.providerMessage;
     if (kind === "auth_error")
         return RequestError.authRequired(data);
     if (INVALID_KINDS.has(kind))
@@ -90,19 +92,23 @@ export function classifyTerminal(message) {
     ]
         .join("\n")
         .toLowerCase();
-    if (/\b401\b|\b403\b|unauthorized|invalid api key|authentication|forbidden|expired/.test(haystack)) {
-        return adapterError("auth_error");
+    const providerMessage = typeof message.errorMessage === "string" && message.errorMessage
+        ? message.errorMessage.slice(0, 400)
+        : undefined;
+    // Bare 403/forbidden also covers region and permission walls, not only credentials.
+    if (/\b401\b|unauthorized|invalid api key|api key not valid|no api key|authentication|expired/.test(haystack)) {
+        return adapterError("auth_error", { providerMessage });
     }
     if (/quota|billing|insufficient|payment|credit|exceeded your/.test(haystack)) {
-        return adapterError("billing_error");
+        return adapterError("billing_error", { providerMessage });
     }
     if (/\b429\b|rate limit|too many requests/.test(haystack)) {
-        return adapterError("rate_limit");
+        return adapterError("rate_limit", { providerMessage });
     }
     const networkCode = haystack.match(/\b(?:econnrefused|econnreset|etimedout|enotfound|eai_again)\b/)?.[0];
     const reason = networkCode ?? (/\b503\b|overloaded|server_busy|servers? (?:are )?(?:currently )?busy/.test(haystack)
         ? "provider_unavailable" : undefined);
-    return adapterError("provider_error", { reason, details: redactedDiagnostics(diagnostics) });
+    return adapterError("provider_error", { reason, details: redactedDiagnostics(diagnostics), providerMessage });
 }
 export function unexpectedError(error, terminal) {
     console.error("pi-acp internal error:", error);

@@ -20,7 +20,8 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use git::{CopyFilePermalink, OpenFilePermalink};
 use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, ClipboardItem, Context,
-    DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle, FocusOutEvent,
+    DragMoveEvent, Entity, EntityId, EventEmitter, ExternalDragPayload, ExternalPaths,
+    FileDragPaths, FocusHandle, FocusOutEvent,
     Focusable, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel, Render,
     ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window, actions,
     prelude::*,
@@ -2974,6 +2975,20 @@ impl Pane {
                 },
                 |tab, _, _, cx| cx.new(|_| tab.clone()),
             )
+            // Becomes an OS file drag only once the pointer leaves the window.
+            .external_drag_payload(|tab: &DraggedTab, _window, cx| {
+                let project_path = tab.item.project_path(cx)?;
+                let abs_path = tab
+                    .pane
+                    .read(cx)
+                    .project
+                    .upgrade()?
+                    .read(cx)
+                    .absolute_path(&project_path, cx)?;
+                Some(ExternalDragPayload::Files(FileDragPaths::new([(
+                    abs_path, false,
+                )])))
+            })
             .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                 let mut styled_tab = tab
                     .bg(cx.theme().colors().drop_target_background)
