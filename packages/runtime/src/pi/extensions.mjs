@@ -175,7 +175,6 @@ export function createExtensionCenter(directory = piDirectory(root), fetcher = f
           const existing = s.getPackages().find(p => sourceOf(p) === source || (isAbsolute(source) && pm.getInstalledPath(sourceOf(p), "user") === source));
           if (!existing) throw new Error("This package is not configured.");
           source = sourceOf(existing);
-          if (operation === "update" && /^(git:|https?:|git@)/.test(source)) throw new Error("Update GitHub packages manually, then restart Zepi.");
         } else if (isAbsolute(source)) {
           const manifest = await readJson(join(source, "package.json"), {});
           if (!manifest.pi) throw new Error("The local folder must contain a pi package manifest.");

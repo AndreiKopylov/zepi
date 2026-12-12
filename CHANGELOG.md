@@ -13,6 +13,8 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Changed
 
+- Update the bundled [pi agent to 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0),
+  adding GPT-6.3 Astra for OpenAI and Codex and improving Windows path handling.
 - Keep the context indicator visible in empty pi chats and place it closer to the model selector.
 - Use a chat icon instead of a terminal icon for agent threads without an agent icon. Loaded pi
   threads still show the pi logo when no status indicator is active.
@@ -23,6 +25,7 @@ All notable changes to Zepi are documented here. The format follows
   after restarting Zepi on Windows. The task remains protected if the previous agent is still running.
 - Show the active empty pi chat in the thread sidebar as **New pi thread**, even after clearing
   the composer. Empty drafts still stay out of saved history.
+- Allow **Update** in **pi Plugins** to update Git packages through pi's package manager.
 
 ## [0.0.16] - 2026-12-11
 
