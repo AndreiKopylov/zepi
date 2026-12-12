@@ -147,6 +147,10 @@ fn prompts(entries: &[AgentThreadEntry]) -> impl Iterator<Item = (usize, &Messag
 
 fn viewport_reference_y(list: &ListState) -> Pixels {
     let viewport = list.viewport_bounds();
+    // The scrollbar can still use a frozen range after the list reaches the bottom.
+    if list.is_following_tail() {
+        return viewport.bottom();
+    }
     let max_offset = list.max_offset_for_scrollbar().y;
     let progress = if max_offset > px(0.) {
         (-list.scroll_px_offset_for_scrollbar().y / max_offset).clamp(0., 1.)
@@ -887,6 +891,9 @@ impl ThreadView {
             _ => None,
         };
         let rail_bounds = self.chat_navigation.rail_bounds.clone();
+        let list = self.list_state.clone();
+        let scroll_top = list.logical_scroll_top();
+        let view = cx.entity_id();
         Some(
             v_flex()
                 .absolute()
@@ -905,7 +912,14 @@ impl ThreadView {
                         .cursor_pointer()
                         .child(
                             gpui::canvas(
-                                move |bounds, _, _| rail_bounds.set(Some(bounds)),
+                                move |bounds, _, cx| {
+                                    rail_bounds.set(Some(bounds));
+                                    if list.is_following_tail()
+                                        && list.logical_scroll_top() != scroll_top
+                                    {
+                                        cx.defer(move |cx| cx.notify(view));
+                                    }
+                                },
                                 |_, _, _, _| {},
                             )
                             .size_full()
@@ -1276,6 +1290,37 @@ mod tests {
             let state = draw(12, 120., scroll, cx);
             assert_eq!(navigation.current_row(&state, &prompts, None), expected);
         }
+    }
+
+    #[gpui::test]
+    fn minimap_reaches_the_last_visible_mark_before_scrollbar_release(cx: &mut gpui::TestAppContext) {
+        let state = ListState::new(12, gpui::ListAlignment::Top, px(0.))
+            .with_estimated_item_height(px(90.));
+        state.set_follow_mode(gpui::FollowMode::Tail);
+        let cx = cx.add_empty_window();
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.draw(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(100.), px(120.)),
+                |_, _| list(state.clone(), |_, _, _| div().h(px(30.)).into_any_element()).size_full(),
+            );
+        };
+        draw(cx);
+        state.scrollbar_drag_started();
+        let frozen_end = state.max_offset_for_scrollbar().y;
+        state.set_offset_from_scrollbar(gpui::point(px(0.), px(0.)));
+        draw(cx);
+        state.set_offset_from_scrollbar(gpui::point(px(0.), -frozen_end));
+        draw(cx);
+
+        let viewport = state.viewport_bounds();
+        assert!(state.is_scrollbar_dragging());
+        assert!(-state.scroll_px_offset_for_scrollbar().y < frozen_end);
+        assert!(nearer_to_reference(
+            viewport.bottom() - px(2.),
+            viewport.top() + px(15.),
+            viewport_reference_y(&state),
+        ));
     }
 
     #[gpui::test]

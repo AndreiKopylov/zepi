@@ -15,12 +15,16 @@ All notable changes to Zepi are documented here. The format follows
 
 - Update the bundled [pi agent to 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0),
   adding GPT-6.3 Astra for OpenAI and Codex and improving Windows path handling.
+- Open long pi chats without laying out the entire transcript. The scrollbar starts with estimated
+  heights that are refined as messages are viewed.
 - Keep the context indicator visible in empty pi chats and place it closer to the model selector.
 - Use a chat icon instead of a terminal icon for agent threads without an agent icon. Loaded pi
   threads still show the pi logo when no status indicator is active.
 
 ### Fixed
 
+- Keep list scrollbars from freezing at zero on the first frame.
+- Update the active chat minimap bookmark at the bottom before the scrollbar is released.
 - Fix a false "already open in another Zepi window or process" error when restoring a pi task
   after restarting Zepi on Windows. The task remains protected if the previous agent is still running.
 - Show the active empty pi chat in the thread sidebar as **New pi thread**, even after clearing

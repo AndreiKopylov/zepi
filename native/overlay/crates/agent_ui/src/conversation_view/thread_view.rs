@@ -1435,6 +1435,11 @@ impl ThreadView {
             .recoverable_submissions()
             .map(|(submission_id, _)| submission_id)
             .collect();
+        let list_state = if agent_id.as_ref() == "zepi-pi" && list_state.item_count() >= 200 {
+            list_state.with_estimated_item_height(px(128.))
+        } else {
+            list_state.measure_all()
+        };
         let mut this = Self {
             root_thread_id,
             zepi_recipient: None,
@@ -1457,7 +1462,7 @@ impl ThreadView {
             mode_selector,
             model_selector,
             profile_selector,
-            list_state: list_state.measure_all(),
+            list_state,
             session_capabilities,
             resumed_without_history,
             _subscriptions: subscriptions,
