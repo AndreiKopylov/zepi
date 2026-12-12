@@ -195,6 +195,10 @@ pub fn empty_draft_placeholder_label(
     agent_id: &AgentId,
     cx: &App,
 ) -> SharedString {
+    if agent_id.as_ref() == "zepi-pi" {
+        return "New pi thread".into();
+    }
+
     let agent_name = if agent_id.as_ref() == ZED_AGENT_ID.as_ref() {
         SharedString::from(ZED_AGENT_ID.to_string())
     } else {

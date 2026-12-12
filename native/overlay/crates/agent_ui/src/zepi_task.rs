@@ -94,7 +94,7 @@ mod tests {
     #[gpui::test]
     async fn test_zepi_task_reloads_unread_result_and_pending_review(cx: &mut gpui::TestAppContext) {
         crate::conversation_view::tests::init_test(cx);
-        let state = ZepiTurnState {version: 1, id: Some("finished".into()), status: ZepiTurnStatus::Completed};
+        let state = ZepiTurnState {id: Some("finished".into()), status: ZepiTurnStatus::Completed, ..Default::default()};
         cx.update(|cx| observe("persisted-task", state.clone(), false, 2, cx));
         cx.read(|cx| crate::zepi_session_store::flush(NAMESPACE, "persisted-task", cx)).await.unwrap();
         cx.update(|cx| {
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn test_zepi_task_outcomes_and_unread_are_independent_of_visibility() {
         let mut record = Record::default();
-        let state = |id: &str, status| ZepiTurnState {version: 1, id: Some(id.into()), status};
+        let state = |id: &str, status| ZepiTurnState {id: Some(id.into()), status, ..Default::default()};
         record.observe(state("one", ZepiTurnStatus::Running), false, 0);
         assert!(!record.unread);
         assert_eq!(record.restored_status(), ZepiTurnStatus::Interrupted);

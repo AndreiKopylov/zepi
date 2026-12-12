@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
@@ -100,6 +101,42 @@ test("update checks report only packages with a newer version", async () => {
   try {
     const empty = await center.execute({operation: "updates"});
     assert.deepEqual(empty.updates, [], "no packages means no registry work");
+  } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+test("Git package updates use pi's updater once the runtime closes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zepi-git-update-"));
+  const upstream = join(dir, "upstream"), agent = join(dir, "agent");
+  const checkout = join(agent, "git", "example.invalid", "fixture", "plugin");
+  const source = "git:example.invalid/fixture/plugin";
+  const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], {encoding: "utf8", stdio: "pipe"}).trim();
+  async function commit(body) {
+    await writeFile(join(upstream, "README.md"), body);
+    git(upstream, "add", "README.md");
+    git(upstream, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", body);
+  }
+  try {
+    await mkdir(upstream);
+    await mkdir(join(agent, "git", "example.invalid", "fixture"), {recursive: true});
+    git(upstream, "init", "-q", "-b", "main");
+    await commit("before");
+    git(dir, "clone", "-q", upstream, checkout);
+    await writeFile(join(agent, "settings.json"), JSON.stringify({packages: [source]}));
+    await commit("after");
+    await writeFile(join(checkout, "README.md"), "local edit");
+
+    const center = createExtensionCenter(agent);
+    assert.deepEqual((await center.execute({operation: "updates"})).updates, [source]);
+    const release = await center.acquireRuntime();
+    try {
+      const state = await center.execute({operation: "update", source});
+      assert.deepEqual(state.pending, [{operation: "update", source}]);
+      assert.equal(await readFile(join(checkout, "README.md"), "utf8"), "local edit");
+    } finally {await release();}
+
+    assert.equal(await readFile(join(checkout, "README.md"), "utf8"), "after");
+    assert.deepEqual((await center.execute()).pending, []);
+    assert.deepEqual((await center.execute({operation: "updates"})).updates, []);
   } finally {await rm(dir, {recursive: true, force: true});}
 });
 

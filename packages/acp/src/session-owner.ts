@@ -1,11 +1,14 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
 import {RequestError} from '@agentclientprotocol/sdk';
 import type {SessionOwnership} from '../adapter/src/deps.js';
 // @ts-ignore CJS package without bundled types
 import lockfileModule from 'proper-lockfile';
 
+const exec = promisify(execFile);
 const lockfile = lockfileModule as {
   lock(path: string, options: object): Promise<() => Promise<void>>;
 };
@@ -15,6 +18,18 @@ const HEARTBEAT_MS = 20_000;
 const STALE_MS = 120_000;
 
 type OwnershipRecord = { pid: number; token: string; updatedAt?: number };
+
+async function windowsProcessExists(pid: number) {
+  const root = process.env.SystemRoot;
+  if (!root || !isAbsolute(root)) return true;
+  try {
+    const { stdout } = await exec(join(root, 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH'],
+      { timeout: 2000, windowsHide: true });
+    const pids = new Set(Array.from(stdout.matchAll(/^"[^"]*","(\d+)"/gm), match => Number(match[1])));
+    // If the snapshot is unusable, keep the lease rather than risk a second writer.
+    return !pids.has(process.pid) || pids.has(pid);
+  } catch { return true; }
+}
 
 async function writeOwnershipRecord(path: string, token: string, check: () => void, replace: typeof rename) {
   const temp = `${path}.${token}.tmp`;
@@ -31,6 +46,7 @@ async function writeOwnershipRecord(path: string, token: string, check: () => vo
 
 export function sessionOwners(directory: string, {
   heartbeatMs = HEARTBEAT_MS, staleMs = STALE_MS, read = (path: string) => readFile(path, 'utf8'), replace = rename,
+  probePid = (pid: number) => process.kill(pid, 0),
 } = {}) {
   const root = join(directory, 'session-owners');
   return async (sessionId: string): Promise<SessionOwnership> => {
@@ -63,12 +79,16 @@ export function sessionOwners(directory: string, {
     }
     const claimedAt = await locked(async checkLock => {
       const previous = await owner();
-      if (previous) {
+      if (previous && Date.now() - (previous.updatedAt ?? 0) < staleMs) {
         let alive = true;
-        try { process.kill(previous.pid, 0); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') alive = false; }
-        const fresh = Date.now() - (previous.updatedAt ?? 0) < staleMs;
-        if (alive && fresh) throw new RequestError(-32602, OWNERSHIP_ERROR);
+        try { probePid(previous.pid); }
+        catch (error) {
+          const { code } = error as NodeJS.ErrnoException;
+          if (code === 'ESRCH') alive = false;
+          // Windows can return EPERM until all handles to an exited process are closed.
+          else if (code === 'EPERM' && process.platform === 'win32') alive = await windowsProcessExists(previous.pid);
+        }
+        if (alive) throw new RequestError(-32602, OWNERSHIP_ERROR);
       }
       checkLock();
       return writeOwnershipRecord(path, token, checkLock, replace);

@@ -1,4 +1,6 @@
 // Zepi-owned turn evidence. pi remains unchanged; only its public journal API is used.
+import {assistantMessages} from "./usage.js";
+
 export const TURN_RECORD = "zepi.turn.v1";
 
 export function savedTurnState(entries) {
@@ -34,6 +36,23 @@ export function savedTurnState(entries) {
         }
     }
     return {version: 1, status: "idle"};
+}
+
+export function settledTurnState(id, outcome, messages = []) {
+    const state = {version: 1, id, status: terminalTurnStatus(outcome)};
+    if (state.status !== "completed") return state;
+
+    let tokens = 0;
+    let elapsedMs = 0;
+    for (const {usage, durationMs} of assistantMessages(messages)) {
+        const output = usage?.output;
+        if (!Number.isSafeInteger(output) || output <= 0 || !Number.isFinite(durationMs) || durationMs <= 0) continue;
+        tokens += output;
+        elapsedMs += durationMs;
+    }
+    const rate = Math.round(tokens * 1000 / elapsedMs);
+    if (tokens > 0 && Number.isFinite(elapsedMs) && Number.isSafeInteger(rate)) state.modelTokensPerSecond = rate;
+    return state;
 }
 
 export function terminalTurnStatus(outcome) {

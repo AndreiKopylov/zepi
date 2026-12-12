@@ -1652,6 +1652,7 @@ struct DispatchingKeystrokes {
 /// that can be used to register a global action to be triggered from any place in the window.
 pub struct Workspace {
     zepi_attached: bool,
+    restore_agent_panel_on_open: bool,
     weak_self: WeakEntity<Self>,
     workspace_actions: Vec<Box<dyn Fn(Div, &Workspace, &mut Window, &mut Context<Self>) -> Div>>,
     zoomed: Option<AnyWeakView>,
@@ -2155,6 +2156,7 @@ impl Workspace {
 
         Workspace {
             zepi_attached: false,
+            restore_agent_panel_on_open: true,
             weak_self: weak_handle.clone(),
             zoomed: None,
             zoomed_position: None,
@@ -9316,6 +9318,14 @@ impl Workspace {
         editor.into_any_element()
     }
 
+    pub fn set_restore_agent_panel_on_open(&mut self, restore: bool) {
+        self.restore_agent_panel_on_open = restore;
+    }
+
+    pub fn should_restore_agent_panel_on_open(&self) -> bool {
+        self.restore_agent_panel_on_open
+    }
+
     pub fn zepi_attached(&self) -> bool {
         self.zepi_attached
     }
@@ -12147,6 +12157,7 @@ pub fn open_remote_project_with_new_connection(
             window,
             None,
             None,
+            None,
             cx,
         )
         .await?;
@@ -12164,6 +12175,30 @@ pub fn open_remote_project_with_existing_connection(
     source_workspace: Option<WeakEntity<Workspace>>,
     cx: &mut AsyncApp,
 ) -> Task<Result<(Entity<Workspace>, Vec<Option<Box<dyn ItemHandle>>>)>> {
+    open_remote_project_with_init(
+        connection_options,
+        project,
+        paths,
+        app_state,
+        window,
+        provisional_project_group_key,
+        source_workspace,
+        None,
+        cx,
+    )
+}
+
+pub(crate) fn open_remote_project_with_init(
+    connection_options: RemoteConnectionOptions,
+    project: Entity<Project>,
+    paths: Vec<PathBuf>,
+    app_state: Arc<AppState>,
+    window: WindowHandle<MultiWorkspace>,
+    provisional_project_group_key: Option<ProjectGroupKey>,
+    source_workspace: Option<WeakEntity<Workspace>>,
+    init: Option<Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>>,
+    cx: &mut AsyncApp,
+) -> Task<Result<(Entity<Workspace>, Vec<Option<Box<dyn ItemHandle>>>)>> {
     cx.spawn(async move |cx| {
         let (workspace_id, serialized_workspace) =
             deserialize_remote_project(connection_options.clone(), paths.clone(), cx).await?;
@@ -12177,6 +12212,7 @@ pub fn open_remote_project_with_existing_connection(
             window,
             provisional_project_group_key,
             source_workspace,
+            init,
             cx,
         )
         .await
@@ -12192,6 +12228,7 @@ async fn open_remote_project_inner(
     window: WindowHandle<MultiWorkspace>,
     provisional_project_group_key: Option<ProjectGroupKey>,
     source_workspace: Option<WeakEntity<Workspace>>,
+    init: Option<Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>>,
     cx: &mut AsyncApp,
 ) -> Result<(Entity<Workspace>, Vec<Option<Box<dyn ItemHandle>>>)> {
     let mut project_paths_to_open = vec![];
@@ -12230,6 +12267,9 @@ async fn open_remote_project_inner(
 
             if let Some(ref serialized) = serialized_workspace {
                 workspace.centered_layout = serialized.centered_layout;
+            }
+            if let Some(init) = init {
+                init(&mut workspace, window, cx);
             }
 
             workspace

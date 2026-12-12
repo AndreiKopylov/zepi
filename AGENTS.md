@@ -1,7 +1,7 @@
 # AGENTS.md — zepi
 
 Windows port of zepi: an AI workspace on top of Zed v1.32.0 (pin in `native/zed.json`) with the
-pi 1.9.1 agent (ACP) and office document viewers (xlsx with editing, docx, pptx) on vendored
+pi 1.10.0 agent (ACP) and office document viewers (xlsx with editing, docx, pptx) on vendored
 crafts. Rust (gpui) + TypeScript (pi layer). See README.md for the human-readable intro.
 
 ## Repository layout

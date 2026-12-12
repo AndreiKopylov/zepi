@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {savedTurnState, terminalTurnStatus, TURN_RECORD} from '../adapter/src/turn-state.js';
+import {savedTurnState, settledTurnState, terminalTurnStatus, TURN_RECORD} from '../adapter/src/turn-state.js';
 
 test('recovery requires settlement evidence and ignores sidecars, never inferring success from assistant prose', () => {
   const entry = (status:string) => ({type:'custom',customType:TURN_RECORD,data:{version:1,id:'turn',status}});
@@ -27,6 +27,23 @@ test('recovery requires settlement evidence and ignores sidecars, never inferrin
   assert.equal(terminalTurnStatus({error:new Error('cleanup failed')}),'failed');
 });
 
+
+test('settled turns retain model output rate without counting tools or untimed responses', () => {
+  const completed = {response: {stopReason: 'end_turn'}};
+  const messages = [
+    {role: 'assistant', usage: {output: 20}, durationMs: 1000},
+    {role: 'toolResult', usage: {output: 100}, durationMs: 15000},
+    {role: 'assistant', usage: {output: 140}, durationMs: 3000},
+    {role: 'assistant', usage: {output: 50}},
+    {role: 'assistant', usage: {output: 50}, durationMs: 0},
+  ];
+  const state = settledTurnState('turn', completed, messages);
+  assert.equal(state.modelTokensPerSecond, 40);
+  const entry = {type: 'custom', customType: TURN_RECORD, data: state};
+  assert.deepEqual(savedTurnState([entry]), state);
+  assert.equal(settledTurnState('turn', completed, messages.slice(3)).modelTokensPerSecond, undefined);
+  assert.equal(settledTurnState('turn', {response: {stopReason: 'cancelled'}}, messages).modelTokensPerSecond, undefined);
+});
 
 test('official tool duration survives live/replay with arbitrary plugin details and missing legacy timing', async()=> {
   const {translateEvent}=await import('../adapter/src/translate.js');

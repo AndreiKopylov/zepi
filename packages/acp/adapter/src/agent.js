@@ -147,7 +147,7 @@ export class PiAcpAgent {
             agentInfo: {
                 name: "zepi-pi",
                 title: "Zepi pi (ACP adapter 0.9.4)",
-                version: "1.9.1",
+                version: "1.10.0",
             },
             agentCapabilities: {
                 loadSession: true,

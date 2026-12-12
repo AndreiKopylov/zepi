@@ -25,7 +25,7 @@ use ui::{ContextMenu, right_click_menu};
 
 const SIDEBAR_RESIZE_HANDLE_SIZE: Pixels = px(6.0);
 
-use crate::open_remote_project_with_existing_connection;
+use crate::open_remote_project_with_init;
 use crate::{
     CloseIntent, CloseWindow, DockPosition, Event as WorkspaceEvent, Item, ModalView, OpenMode,
     OpenOptions, OpenVisible, Panel, Workspace, WorkspaceId,
@@ -1285,7 +1285,7 @@ impl MultiWorkspace {
             let window_handle =
                 window_handle.ok_or_else(|| anyhow::anyhow!("Window is not a MultiWorkspace"))?;
 
-            let (workspace, _items) = open_remote_project_with_existing_connection(
+            let (workspace, _items) = open_remote_project_with_init(
                 connection_options,
                 new_project,
                 effective_paths_vec,
@@ -1293,6 +1293,7 @@ impl MultiWorkspace {
                 window_handle,
                 provisional_project_group_key,
                 source_workspace,
+                init,
                 cx,
             )
             .await?;

@@ -112,6 +112,21 @@ test('ownership survives contention and recovers only after a crashed process is
   } finally {child.kill('SIGKILL');await rm(dir,{recursive:true,force:true});}
 });
 
+test('on Windows EPERM only blocks takeover while the owner is still running', {skip:process.platform!=='win32',timeout:10_000}, async t => {
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-windows-')));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const claim=sessionOwners(dir,{probePid:()=>{throw fsError('EPERM');}});
+  const current=await claim('task');
+  try { await assert.rejects(claim('task'),/already open/); }
+  finally { await current.release(); }
+
+  const child=spawn(process.execPath,['--version'],{stdio:'ignore',windowsHide:true});
+  assert.deepEqual(await once(child,'exit'),[0,null]);
+  await writeFile(leasePath(dir,'task'), JSON.stringify({pid:child.pid,token:'exited',updatedAt:Date.now()}));
+  const recovered=await claim('task');
+  await recovered.release();
+});
+
 test('a stale ownership record is taken over instead of blocking the task forever', {timeout:10_000}, async () => {
   const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-stale-')));
   try {

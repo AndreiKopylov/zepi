@@ -3,6 +3,9 @@ export interface TurnState {
     version: number;
     id?: string;
     status: "idle" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+    modelTokensPerSecond?: number;
 }
+type TurnOutcome = {response: {stopReason: string}} | {error: unknown};
 export declare function savedTurnState(entries: readonly unknown[]): TurnState;
-export declare function terminalTurnStatus(outcome: {response: {stopReason: string}} | {error: unknown}): TurnState["status"];
+export declare function settledTurnState(id: string, outcome: TurnOutcome, messages?: readonly unknown[]): TurnState;
+export declare function terminalTurnStatus(outcome: TurnOutcome): TurnState["status"];

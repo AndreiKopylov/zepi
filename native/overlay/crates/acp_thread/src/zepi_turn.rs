@@ -30,11 +30,18 @@ pub struct ZepiTurnState {
     pub version: u32,
     pub id: Option<String>,
     pub status: ZepiTurnStatus,
+    #[serde(rename = "modelTokensPerSecond", skip_serializing_if = "Option::is_none")]
+    pub model_tokens_per_second: Option<u64>,
 }
 
 impl Default for ZepiTurnState {
     fn default() -> Self {
-        Self {version: 1, id: None, status: ZepiTurnStatus::Idle}
+        Self {
+            version: 1,
+            id: None,
+            status: ZepiTurnStatus::Idle,
+            model_tokens_per_second: None,
+        }
     }
 }
 
