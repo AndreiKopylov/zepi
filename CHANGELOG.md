@@ -17,6 +17,7 @@ All notable changes to Zepi are documented here. The format follows
   adding GPT-6.3 Astra for OpenAI and Codex and improving Windows path handling.
 - Open long pi chats without laying out the entire transcript. The scrollbar starts with estimated
   heights that are refined as messages are viewed.
+- Start pi faster on Windows when opening a thread in a project for the first time.
 - Keep the context indicator visible in empty pi chats and place it closer to the model selector.
 - Use a chat icon instead of a terminal icon for agent threads without an agent icon. Loaded pi
   threads still show the pi logo when no status indicator is active.
