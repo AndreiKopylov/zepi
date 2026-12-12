@@ -9,6 +9,7 @@ import { client, methods, type AgentContext, type CreateElicitationRequest, type
 import { startZepiAgent } from "../src/server.ts";
 import { replayEntry } from "../adapter/src/replay.js";
 import { fixtureModel, type FixtureStep } from "./fixture-model.ts";
+import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { NATIVE_UI_ACTION } from "../src/native-ui.ts";
 import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {createPiUIState} from '../src/pi-ui-state.ts';
@@ -66,7 +67,7 @@ async function harness(steps: FixtureStep[] = [], options: {
 
 test("ACP discovers pi commands; local commands persist and replay without model inference", {timeout: 30_000}, async () => {
   const h = await harness([context => {
-    assert.doesNotMatch(JSON.stringify(context), /private-command-marker|pi session|Supported commands:/);
+    assert.doesNotMatch(JSON.stringify(context), /private-command-marker|pi session/);
     return "Normal conversation.";
   }]);
   try {
@@ -332,11 +333,11 @@ test("native model form selection applies config; cancelling a dialog releases t
   } finally { await h.dispose(); }
 });
 
-test("invalid, unknown and attached commands never reach the model or mutate configuration", {timeout: 30_000}, async () => {
+test("invalid and attached commands never reach the model or mutate configuration", {timeout: 30_000}, async () => {
   const h = await harness();
   try {
     const a = await h.newTask();
-    for (const command of ["/session extra", "/model missing/model", "/thinking impossible", "/name first\nsecond", "/reload extra", "/changelog extra", "/unknown", "/"]) {
+    for (const command of ["/session extra", "/model missing/model", "/thinking impossible", "/name first\nsecond", "/reload extra", "/changelog extra"]) {
       h.updates.length = 0;
       await assert.rejects(h.prompt(a.sessionId, command));
       assert.match(h.text(a.sessionId), /^Command failed:/);
@@ -350,6 +351,25 @@ test("invalid, unknown and attached commands never reach the model or mutate con
     assert.match(h.text(a.sessionId), /Nothing to compact/);
     assert.equal(h.requests(), 0);
     assert.equal(await readFile(join(h.cwd, "settings.json"), "utf8"), h.settings);
+  } finally { await h.dispose(); }
+});
+
+test("unknown slash text and pasted paths reach the model as plain prompts", {timeout: 30_000}, async () => {
+  const inputs = ["/unknown", "/", "/home/gitlab-runner/builds/x/0/staff/navigator/src/Web/appsettings.json(36,29): error\nsecond line"];
+  const seen: string[] = [];
+  const capture = (context: TranscriptContext) => {
+    const last = context.messages.findLast(message => message.role === "user");
+    const content = last?.content ?? [];
+    seen.push(typeof content === "string" ? content : content.filter(part => part.type === "text").map(part => part.text).join("\n"));
+    return "ok";
+  };
+  const h = await harness([capture, capture, capture]);
+  try {
+    const a = await h.newTask();
+    for (const input of inputs) await h.prompt(a.sessionId, input);
+    assert.equal(h.requests(), 3);
+    assert.deepEqual(seen, inputs);
+    assert.doesNotMatch(h.text(a.sessionId), /Command failed:/);
   } finally { await h.dispose(); }
 });
 

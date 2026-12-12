@@ -4,6 +4,38 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.17] - 2026-12-12
+
+### Added
+
+- Show average model output speed in tokens per second for a completed pi turn in the context
+  tooltip. The measurement includes provider wait time and excludes time spent running tools.
+
+### Changed
+
+- Update the bundled [pi agent to 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0),
+  adding GPT-6.3 Astra for OpenAI and Codex and improving Windows path handling.
+- Open long pi chats without laying out the entire transcript. The scrollbar starts with estimated
+  heights that are refined as messages are viewed.
+- Start pi faster on Windows when opening a thread in a project for the first time.
+- Keep the context indicator visible in empty pi chats and place it closer to the model selector.
+- Use a chat icon instead of a terminal icon for agent threads without an agent icon. Loaded pi
+  threads still show the pi logo when no status indicator is active.
+
+### Fixed
+
+- Send pasted text that begins with a slash, such as absolute paths or CI logs, to the agent as a
+  plain message instead of rejecting it as an unavailable slash command, matching pi's own behavior.
+- Keep list scrollbars from freezing at zero on the first frame.
+- Update the active chat minimap bookmark at the bottom before the scrollbar is released.
+- Open only the selected thread when entering a project from its thread list. Opening the project
+  itself still restores its last active thread.
+- Fix a false "already open in another Zepi window or process" error when restoring a pi task
+  after restarting Zepi on Windows. The task remains protected if the previous agent is still running.
+- Show the active empty pi chat in the thread sidebar as **New pi thread**, even after clearing
+  the composer. Empty drafts still stay out of saved history.
+- Allow **Update** in **pi Plugins** to update Git packages through pi's package manager.
+
 ## [0.0.16] - 2026-12-11
 
 ### Added

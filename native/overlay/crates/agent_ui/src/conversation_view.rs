@@ -9702,8 +9702,9 @@ pub(crate) mod tests {
             assert!(view.agent_status_visible(window, cx));
             assert!(!view.zepi_task_contents_visible(window, cx));
             let state = acp_thread::ZepiTurnState {
-                version: 1, id: Some("background-failure".into()),
+                id: Some("background-failure".into()),
                 status: acp_thread::ZepiTurnStatus::Failed,
+                ..Default::default()
             };
             crate::zepi_task::observe("sidebar-background", state, view.zepi_task_contents_visible(window, cx), 0, cx);
         });
