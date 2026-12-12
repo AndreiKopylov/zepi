@@ -25,6 +25,8 @@ All notable changes to Zepi are documented here. The format follows
 
 - Keep list scrollbars from freezing at zero on the first frame.
 - Update the active chat minimap bookmark at the bottom before the scrollbar is released.
+- Open only the selected thread when entering a project from its thread list. Opening the project
+  itself still restores its last active thread.
 - Fix a false "already open in another Zepi window or process" error when restoring a pi task
   after restarting Zepi on Windows. The task remains protected if the previous agent is still running.
 - Show the active empty pi chat in the thread sidebar as **New pi thread**, even after clearing

@@ -3979,6 +3979,7 @@ impl Sidebar {
         let finish = move |panel, workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App| {
             run(panel, window, cx);
             workspace.update(cx, |workspace, cx| {
+                workspace.set_restore_agent_panel_on_open(true);
                 if focus {
                     workspace.focus_panel::<AgentPanel>(window, cx);
                 } else {
@@ -4388,7 +4389,13 @@ impl Sidebar {
                 host,
                 provisional_key,
                 |options, window, cx| connect_remote(active_workspace, options, window, cx),
-                None,
+                if clone {
+                    None
+                } else {
+                    Some(Box::new(|workspace, _, _| {
+                        workspace.set_restore_agent_panel_on_open(false);
+                    }))
+                },
                 OpenMode::Activate,
                 None,
                 window,
