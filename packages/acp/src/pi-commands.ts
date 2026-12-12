@@ -171,10 +171,9 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
           // Skills and templates still expand through pi's regular prompt path.
           return false;
         }
+        // Unknown slash text (pasted paths, logs) stays a plain prompt, as in pi's TUI.
+        if (!supported.some(command => command.name === name)) return false;
         if (images?.length) throw new Error("Built-in commands do not accept image attachments. Remove the attachment and retry.");
-        if (!supported.some(command => command.name === name)) {
-          throw new Error(`/${name || "…"} is not available in Zepi yet. Supported commands: ${supported.map(command => `/${command.name}`).join(", ")}.`);
-        }
         let output: string;
         switch (name) {
           case "share": output = await shareCommand(pi, ui, agentDir, argument, signal); break;

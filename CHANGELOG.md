@@ -24,6 +24,8 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- Send pasted text that begins with a slash, such as absolute paths or CI logs, to the agent as a
+  plain message instead of rejecting it as an unavailable slash command, matching pi's own behavior.
 - Keep list scrollbars from freezing at zero on the first frame.
 - Update the active chat minimap bookmark at the bottom before the scrollbar is released.
 - Open only the selected thread when entering a project from its thread list. Opening the project
