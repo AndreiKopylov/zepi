@@ -2242,6 +2242,9 @@ impl SlashCommandCompletion {
 
         let last_command_start = last_command_start?;
         let last_command = &line[last_command_start + 1..];
+        if last_command.starts_with(['/', '*']) {
+            return None;
+        }
 
         let mut argument = None;
         let mut command = None;
@@ -3187,6 +3190,9 @@ mod tests {
         assert_eq!(SlashCommandCompletion::try_parse("Lorem/", 0), None);
 
         assert_eq!(SlashCommandCompletion::try_parse("/ ", 0), None);
+        for comment in ["// comment", "/// <summary>", "/* block */", "/** docs */"] {
+            assert_eq!(SlashCommandCompletion::try_parse(comment, 0), None);
+        }
     }
 
     #[test]

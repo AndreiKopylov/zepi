@@ -10,6 +10,8 @@ All notable changes to Zepi are documented here. The format follows
 
 - Keep long pi chats and their minimaps from jumping backward while dragging the scrollbar or
   releasing it. Reduce skipped messages when scrolling immediately after opening a chat.
+- Treat code comments starting with `//`, `///`, or `/*` as plain text in the composer instead of
+  rejecting them as unknown slash commands.
 
 ## [0.0.17] - 2026-12-12
 
