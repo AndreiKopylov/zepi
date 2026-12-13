@@ -800,6 +800,7 @@ impl PermissionSelection {
 
 
 mod zepi_chat_bookmarks;
+mod zepi_chat_heights;
 mod zepi_chat_navigation;
 #[cfg(all(windows, feature = "audio"))]
 mod zepi_voice;
@@ -1436,7 +1437,21 @@ impl ThreadView {
             .map(|(submission_id, _)| submission_id)
             .collect();
         let list_state = if agent_id.as_ref() == "zepi-pi" && list_state.item_count() >= 200 {
-            list_state.with_estimated_item_height(px(128.))
+            let thread = thread.clone();
+            let entry_view_state = entry_view_state.clone();
+            list_state
+                .with_estimated_item_height(px(128.))
+                .with_initial_item_heights(move |width, rem, cx| {
+                    let max_width = AgentSettings::get_global(cx).max_content_width;
+                    let expanded = &entry_view_state.read(cx).expanded_activity;
+                    zepi_chat_heights::estimate(
+                        thread.read(cx).entries(),
+                        width.min(max_width.unwrap_or(width)),
+                        rem,
+                        |index| expanded.contains(&index),
+                        cx,
+                    )
+                })
         } else {
             list_state.measure_all()
         };

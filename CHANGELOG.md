@@ -4,6 +4,13 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Keep long pi chats and their minimaps from jumping backward while dragging the scrollbar or
+  releasing it. Reduce skipped messages when scrolling immediately after opening a chat.
+
 ## [0.0.17] - 2026-12-12
 
 ### Added
