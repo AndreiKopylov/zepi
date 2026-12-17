@@ -10,6 +10,8 @@ Foundation
   Copyright Zed Industries, Inc. Dual-licensed Apache-2.0 / GPL-3.0-or-later.
   Zepi is distributed under GPL-3.0-or-later (see LICENSE): it uses Zed code and its derivative
   overlay native/overlay/**.
+- GPUI — https://github.com/zed-industries/gpui
+  Vendored with local changes under Apache-2.0 (see native/overlay/vendor/gpui/LICENSE-APACHE).
 - eido — https://github.com/tony3liu/eido
   The first Zed + pi pairing on Windows, from which Zepi descends (GPL-3.0-or-later).
 - pi — https://github.com/badlogic/pi-mono

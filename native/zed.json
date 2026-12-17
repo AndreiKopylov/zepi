@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/zed-industries/zed",
-  "tag": "v1.32.0",
-  "commit": "53049128656d3c46bf910399794d78b2ae83c10e",
-  "archiveUrl": "https://codeload.github.com/zed-industries/zed/tar.gz/53049128656d3c46bf910399794d78b2ae83c10e",
-  "archiveName": "zed-5304912.tar.gz",
-  "sha256": "96b51a33de74f9bba1e4eaf78f33d71edcfdd2cc49394be077506078d02d36a9",
+  "tag": "v1.33.0",
+  "commit": "3b41dc26161f439597e42a189131869c46775d8c",
+  "archiveUrl": "https://codeload.github.com/zed-industries/zed/tar.gz/3b41dc26161f439597e42a189131869c46775d8c",
+  "archiveName": "zed-3b41dc2.tar.gz",
+  "sha256": "ce3522660aeee131f145e4da616b207390ea8ac8b3eea63cd8622112408fc2fa",
   "rust": "1.100.0"
 }

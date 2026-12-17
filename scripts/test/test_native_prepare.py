@@ -6,6 +6,12 @@ import tempfile
 import unittest
 
 
+class NativeOverlayTests(unittest.TestCase):
+    def test_gpui_readme_is_available_for_include_str(self):
+        overlay = Path(__file__).resolve().parents[2] / "native/overlay"
+        self.assertTrue((overlay / "vendor/gpui/crates/gpui/README.md").is_file())
+
+
 class NativePrepareTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="zepi-native-prepare-test-")

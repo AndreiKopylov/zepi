@@ -22,6 +22,8 @@
 !/README.md
 !/AGENTS.md
 !/README.zh-CN.md
+!/native/overlay/vendor/gpui/crates/gpui/README.md
+!/native/overlay/vendor/gpui/VENDOR.md
 
 # Bundled agent skills are product content, not development notes.
 !native/pi-defaults/skills/**/SKILL.md

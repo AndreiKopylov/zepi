@@ -55,6 +55,15 @@ export function settledTurnState(id, outcome, messages = []) {
     return state;
 }
 
+export function lastCompletedRate(entries) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry.type === "custom" && entry.customType === TURN_RECORD && entry.data?.status === "completed"
+            && Number.isSafeInteger(entry.data.modelTokensPerSecond)) return entry.data.modelTokensPerSecond;
+    }
+    return undefined;
+}
+
 export function terminalTurnStatus(outcome) {
     if (!("response" in outcome)) return "failed";
     return outcome.response.stopReason === "end_turn" ? "completed"

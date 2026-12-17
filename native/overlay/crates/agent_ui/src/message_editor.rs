@@ -2884,6 +2884,15 @@ mod tests {
     }
 
     #[test]
+    fn test_pi_composer_accepts_code_comments() {
+        let agent = AgentId::new("zepi-pi");
+        for text in ["/// <summary>", "//comment", "/* first\n * second\n */"] {
+            MessageEditor::validate_slash_commands(text, &[], &[], &agent).unwrap();
+        }
+        assert!(MessageEditor::validate_slash_commands("/unknown", &[], &[], &agent).is_err());
+    }
+
+    #[test]
     fn test_only_command_entries_are_slash_commands() {
         let commands: Vec<acp_v2::AvailableCommand> = serde_json::from_value(json!([
             {"type": "command", "name": "help", "description": "Get help"},

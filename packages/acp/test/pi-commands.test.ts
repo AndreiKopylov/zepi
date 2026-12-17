@@ -1145,7 +1145,7 @@ test("bug reports use pi's local ZIP format and exclude transcript by default", 
     assert.equal(archive.readUInt32LE(0),0x04034b50);
     const {execFile}=await import('node:child_process');
     const {promisify}=await import('node:util');
-    const {stdout}=await promisify(execFile)('unzip',['-p',join(h.cwd,'reports',files[0]!)]);
+    const {stdout}=await promisify(execFile)('tar',['-xOf',join(h.cwd,'reports',files[0]!)]);
     assert.match(stdout,/Fixture reproduction steps/);
     assert.doesNotMatch(stdout,/Transcript must stay private marker|fixture-never-sent/);
     assert.match(h.text(task.sessionId),/Report saved locally/);

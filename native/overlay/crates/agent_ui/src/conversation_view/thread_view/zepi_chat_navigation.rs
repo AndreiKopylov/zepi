@@ -1315,12 +1315,14 @@ mod tests {
 
         let viewport = state.viewport_bounds();
         assert!(state.is_scrollbar_dragging());
-        assert!(-state.scroll_px_offset_for_scrollbar().y < frozen_end);
+        assert_eq!(-state.scroll_px_offset_for_scrollbar().y, frozen_end);
         assert!(nearer_to_reference(
             viewport.bottom() - px(2.),
             viewport.top() + px(15.),
             viewport_reference_y(&state),
         ));
+        state.scrollbar_drag_ended();
+        assert!(-state.scroll_px_offset_for_scrollbar().y < frozen_end);
     }
 
     #[gpui::test]
