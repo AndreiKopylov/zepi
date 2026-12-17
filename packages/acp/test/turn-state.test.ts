@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {savedTurnState, settledTurnState, terminalTurnStatus, TURN_RECORD} from '../adapter/src/turn-state.js';
+import {lastCompletedRate, savedTurnState, settledTurnState, terminalTurnStatus, TURN_RECORD} from '../adapter/src/turn-state.js';
 
 test('recovery requires settlement evidence and ignores sidecars, never inferring success from assistant prose', () => {
   const entry = (status:string) => ({type:'custom',customType:TURN_RECORD,data:{version:1,id:'turn',status}});
@@ -43,6 +43,14 @@ test('settled turns retain model output rate without counting tools or untimed r
   assert.deepEqual(savedTurnState([entry]), state);
   assert.equal(settledTurnState('turn', completed, messages.slice(3)).modelTokensPerSecond, undefined);
   assert.equal(settledTurnState('turn', {response: {stopReason: 'cancelled'}}, messages).modelTokensPerSecond, undefined);
+});
+
+test('lastCompletedRate skips unmeasured and non-completed turn records', () => {
+  const entry = (status:string, rate?:number) => ({type:'custom',customType:TURN_RECORD,data:{version:1,id:status,status,...(rate==null?{}:{modelTokensPerSecond:rate})}});
+  const entries = [entry('completed',40), entry('running'), entry('completed'), entry('cancelled',40)];
+  assert.equal(lastCompletedRate(entries), 40);
+  assert.equal(lastCompletedRate(entries.slice(1)), undefined);
+  assert.equal(lastCompletedRate([]), undefined);
 });
 
 test('official tool duration survives live/replay with arbitrary plugin details and missing legacy timing', async()=> {

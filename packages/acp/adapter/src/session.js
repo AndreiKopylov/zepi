@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {resolve} from "node:path";
 import {homedir} from "node:os";
 import {appendZepiEntry} from "./session-persistence.js";
-import {TURN_RECORD, savedTurnState, settledTurnState} from "./turn-state.js";
+import {TURN_RECORD, lastCompletedRate, savedTurnState, settledTurnState} from "./turn-state.js";
 import { methods, } from "@agentclientprotocol/sdk";
 import { adapterError, classifyPreflight, isRequestError, unexpectedError } from "./errors.js";
 import { applyConfig, modelDiscoveryPreferences, modelOption, thinkingLevelOption, } from "./config.js";
@@ -165,6 +165,11 @@ export class PiSession {
         this.enqueue(usageUpdate(this.pi));
     }
     publishTurnState(state = this.turnState()) {
+        // Like cost, the last measured rate stays visible while a turn runs or ends unmeasured.
+        if (state.modelTokensPerSecond == null) {
+            const rate = lastCompletedRate(this.manager.getBranch());
+            if (rate != null) state = {...state, modelTokensPerSecond: rate};
+        }
         this.enqueue({sessionUpdate: "session_info_update", _meta: {zepiTurn: state}});
     }
     configOptions() {

@@ -15,7 +15,6 @@ LOCAL = ROOT / '.local'
 SOURCE = LOCAL / 'upstream' / 'zed'
 MANIFEST = ROOT / 'native' / 'zed.json'
 STATE = LOCAL / 'native-applied.json'
-BUILD_FEATURES = ['gpui_platform/runtime_shaders']
 
 
 def digest(path):
@@ -193,7 +192,7 @@ def source_fingerprint():
         overlay = ROOT / 'native/overlay' / relative
         if overlay.exists() and digest(overlay) != expected:
             raise RuntimeError('Overlay changed; run npm run native:prepare before compiling')
-    inputs = {'files': state, 'manifest': digest(MANIFEST), 'removed': digest(ROOT / 'native/removed-paths.json'), 'nativeAssets': digest(ROOT / 'native/assets.json'), 'buildFeatures': BUILD_FEATURES}
+    inputs = {'files': state, 'manifest': digest(MANIFEST), 'removed': digest(ROOT / 'native/removed-paths.json'), 'nativeAssets': digest(ROOT / 'native/assets.json')}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -234,7 +233,7 @@ def main():
         cargo_command = 'test'
         targets = ['-p', 'acp_thread', '--lib', 'test_zepi_', '--features', 'db/test-support']
         if command == 'test-native':
-            targets = ['-p', 'acp_thread', '-p', 'action_log', '-p', 'agent_servers', '-p', 'settings', '-p', 'agent_ui', '-p', 'workspace', '-p', 'gpui_platform', '-p', 'extensions_ui', '--lib', 'test_zepi_', '--features', ','.join([*BUILD_FEATURES, 'db/test-support'])]
+            targets = ['-p', 'acp_thread', '-p', 'action_log', '-p', 'agent_servers', '-p', 'settings', '-p', 'agent_ui', '-p', 'workspace', '-p', 'extensions_ui', '--lib', 'test_zepi_', '--features', 'db/test-support']
         env.pop('ZEPI_ROOT', None)
     log_path = LOCAL / ('native-' + command + '.log')
     with log_path.open('w') as log:

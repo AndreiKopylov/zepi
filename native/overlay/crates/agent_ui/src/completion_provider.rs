@@ -2242,6 +2242,9 @@ impl SlashCommandCompletion {
 
         let last_command_start = last_command_start?;
         let last_command = &line[last_command_start + 1..];
+        if last_command.starts_with(['/', '*']) {
+            return None;
+        }
 
         let mut argument = None;
         let mut command = None;
@@ -2832,10 +2835,9 @@ fn terminal_view_selection(terminal_view: &Entity<TerminalView>, cx: &App) -> Op
         .read(cx)
         .terminal()
         .read(cx)
-        .last_content
-        .selection_text
-        .clone()
+        .selection_text()
         .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 fn editor_selection_ranges(
@@ -3187,6 +3189,9 @@ mod tests {
         assert_eq!(SlashCommandCompletion::try_parse("Lorem/", 0), None);
 
         assert_eq!(SlashCommandCompletion::try_parse("/ ", 0), None);
+        for comment in ["// comment", "/// <summary>", "/* block */", "/** docs */"] {
+            assert_eq!(SlashCommandCompletion::try_parse(comment, 0), None);
+        }
     }
 
     #[test]

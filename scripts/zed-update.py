@@ -151,6 +151,10 @@ def main():
     exclude_match = re.search(r'^exclude = \[.*?\]', overlay_root, re.M)
     if exclude_match and 'exclude =' not in merged:
         merged = merged.replace('resolver = "2"', 'resolver = "2"' + NL + exclude_match.group(0), 1)
+    # Vendored-source patches (gpui) live only in the overlay root; carry them verbatim.
+    for section in re.findall(r'(?ms)^\[patch\.[^\n]*\n.*?(?=^\[|\Z)', overlay_root):
+        if section.splitlines()[0] not in merged:
+            merged = merged.rstrip() + NL + NL + section.rstrip() + NL
     if extra_members:
         merged = re.sub(r'members = \[', 'members = [' + NL + '    ' + (',' + NL + '    ').join('"' + m + '"' for m in extra_members) + ',', merged, count=1)
     (tree / 'Cargo.toml').write_text(merged, encoding='utf-8')
