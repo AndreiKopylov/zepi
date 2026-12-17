@@ -1096,6 +1096,13 @@ nonminimal_bool = "allow"
 [workspace.metadata.dylint]
 libraries = [{ path = "tooling/lints" }]
 
+# Installer-only profile: inherits release (thin LTO + codegen-units=1) for a smaller
+# binary; release-fast disables LTO for fast dev iteration. Dev builds stay release-fast.
+[profile.release-installer]
+inherits = "release"
+debug = "line-tables-only"
+strip = "symbols"
+
 [patch."https://github.com/zed-industries/gpui"]
 gpui = { path = "vendor/gpui/crates/gpui" }
 gpui_macros = { path = "vendor/gpui/crates/gpui_macros" }
