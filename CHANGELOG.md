@@ -13,8 +13,6 @@ All notable changes to Zepi are documented here. The format follows
 - Treat code comments starting with `//`, `///`, or `/*` as plain text in the composer instead of
   rejecting them as unknown slash commands.
 
-## [Unreleased]
-
 ### Changed
 
 - Updated the Zed base to [1.33.0](https://zed.dev/releases/stable/1.33.0): faster editor and

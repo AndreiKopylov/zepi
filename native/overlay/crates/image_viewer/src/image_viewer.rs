@@ -2,7 +2,6 @@ mod image_info;
 mod image_viewer_settings;
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -122,38 +121,6 @@ fn supports_region_selection(image: &gpui::Image) -> bool {
         image.format(),
         gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg | gpui::ImageFormat::Webp
     )
-}
-
-#[derive(Default)]
-struct ImageViewerAssetClaims(HashMap<u64, usize>);
-
-impl Global for ImageViewerAssetClaims {}
-
-impl ImageViewerAssetClaims {
-    fn claim(source: &Arc<gpui::Image>, cx: &mut App) {
-        let claims = cx.default_global::<Self>();
-        *claims.0.entry(source.id()).or_insert(0) += 1;
-    }
-
-    fn release(source: Arc<gpui::Image>, cx: &mut App) {
-        let should_remove = {
-            let claims = cx.default_global::<Self>();
-            match claims.0.get_mut(&source.id()) {
-                Some(count) if *count > 1 => {
-                    *count -= 1;
-                    false
-                }
-                Some(_) => {
-                    claims.0.remove(&source.id());
-                    true
-                }
-                None => true,
-            }
-        };
-        if should_remove {
-            source.remove_asset(cx);
-        }
-    }
 }
 
 #[derive(Clone)]
