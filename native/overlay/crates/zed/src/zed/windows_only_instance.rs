@@ -1,7 +1,10 @@
 use std::{sync::mpsc, thread, time::Duration};
 
 use anyhow::Context;
-use cli::{CliRequest, CliResponse, IpcHandshake, ipc::IpcOneShotServer};
+use cli::{
+    CliRequest, CliResponse, IpcHandshake,
+    ipc::{IpcOneShotServer, IpcReceiver, IpcSender},
+};
 use release_channel::app_identifier;
 use util::{ResultExt, paths::parse_path_with_position};
 use windows::{
@@ -173,25 +176,10 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
         .name("CliReceiver".to_owned())
         .spawn(move || -> anyhow::Result<()> {
             let (_, handshake) = server.accept().context("Handshake after Zed spawn")?;
-            let (tx, rx) = (handshake.requests, handshake.responses);
-
-            tx.send(request)?;
-
-            while let Ok(response) = rx.recv() {
-                match response {
-                    CliResponse::Ping => {}
-                    CliResponse::Stdout { message } => log::info!("{message}"),
-                    CliResponse::Stderr { message } => log::error!("{message}"),
-                    CliResponse::Exit { status } => {
-                        status_tx.send(status).ok();
-                        return Ok(());
-                    }
-                    CliResponse::PromptOpenBehavior => {
-                        tx.send(CliRequest::SetOpenBehavior {
-                            behavior: cli::CliBehaviorSetting::ExistingWindow,
-                        })?;
-                    }
-                }
+            if let Some(status) =
+                forward_cli_request(request, handshake.requests, handshake.responses)?
+            {
+                status_tx.send(status).ok();
             }
             Ok(())
         })
@@ -204,6 +192,29 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
         std::process::exit(status);
     }
     Ok(())
+}
+
+/// Sends `request` to the running instance and relays its responses.
+/// Returns the exit status, if the instance sent one.
+fn forward_cli_request(
+    request: CliRequest,
+    requests: IpcSender<CliRequest>,
+    responses: IpcReceiver<CliResponse>,
+) -> anyhow::Result<Option<i32>> {
+    requests.send(request)?;
+    // Zed.exe has no terminal to ask the first-run open behavior question in.
+    // Closing the channel leaves it unanswered, so nothing is saved to settings.
+    drop(requests);
+
+    while let Ok(response) = responses.recv() {
+        match response {
+            CliResponse::Ping | CliResponse::PromptOpenBehavior => {}
+            CliResponse::Stdout { message } => log::info!("{message}"),
+            CliResponse::Stderr { message } => log::error!("{message}"),
+            CliResponse::Exit { status } => return Ok(Some(status)),
+        }
+    }
+    Ok(None)
 }
 
 fn write_message_to_instance_pipe(message: &[u8]) -> anyhow::Result<()> {
@@ -225,7 +236,28 @@ fn write_message_to_instance_pipe(message: &[u8]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_paths_and_urls;
+    use super::{forward_cli_request, split_paths_and_urls};
+    use cli::{CliRequest, CliResponse, ipc};
+
+    #[test]
+    fn test_forward_cli_request_leaves_open_behavior_prompt_unanswered() {
+        let (request_tx, request_rx) = ipc::channel::<CliRequest>().unwrap();
+        let (response_tx, response_rx) = ipc::channel::<CliResponse>().unwrap();
+        let forwarder = std::thread::spawn(move || {
+            forward_cli_request(CliRequest::DebugState, request_tx, response_rx)
+        });
+
+        assert!(matches!(request_rx.recv(), Ok(CliRequest::DebugState)));
+        response_tx.send(CliResponse::PromptOpenBehavior).unwrap();
+        // An answer here would be saved to settings as if the user had chosen it.
+        assert!(
+            request_rx.recv().is_err(),
+            "the request channel should close without a SetOpenBehavior answer"
+        );
+
+        response_tx.send(CliResponse::Exit { status: 0 }).unwrap();
+        assert_eq!(forwarder.join().unwrap().unwrap(), Some(0));
+    }
 
     #[test]
     fn test_split_paths_and_urls() {

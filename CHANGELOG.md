@@ -13,6 +13,17 @@ All notable changes to Zepi are documented here. The format follows
 - Treat code comments starting with `//`, `///`, or `/*` as plain text in the composer instead of
   rejecting them as unknown slash commands.
 
+## [Unreleased]
+
+### Changed
+
+- Updated the Zed base to [1.33.0](https://zed.dev/releases/stable/1.33.0): faster editor and
+  multibuffer rendering, lower memory use, terminal output in editor tabs and more Mermaid
+  diagrams in Markdown preview. gpui now lives in its own upstream repository; the Zepi Windows
+  fixes are carried in a vendored gpui copy wired through a Cargo patch.
+- Keep the last measured model output speed in the context tooltip while a turn runs or ends
+  unmeasured, instead of showing a dash until the next completed turn.
+
 ## [0.0.17] - 2026-12-12
 
 ### Added
