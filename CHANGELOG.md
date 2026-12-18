@@ -6,6 +6,16 @@ All notable changes to Zepi are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Double-click a word while editing an XLSX cell to select it. The first double-click on the
+  cell still enters edit mode without selecting text.
+
+### Changed
+
+- On Windows, the agent now gets instructions for installing the optional browse integration,
+  pairing another browser, and running the CLI through the bundled Bun instead of opening `cli.mjs` directly.
+
 ### Fixed
 
 - Jumping to a chat bookmark or minimap mark from the bottom of a pi chat now scrolls to the

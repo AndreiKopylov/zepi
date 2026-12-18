@@ -1173,6 +1173,26 @@ impl SheetView {
         n
     }
 
+    fn select_edit_word(&mut self, x: f32, y: f32) -> bool {
+        let Some((_, _, spans)) = self.edit_layout.iter().find(|(top, height, _)| y >= *top && y < top + height) else {
+            return false;
+        };
+        let Some((start, _, left, _, xs)) = spans.iter().find(|(_, _, left, width, _)| x >= *left && x < left + width) else {
+            return false;
+        };
+        let Some(index) = xs.windows(2).position(|pair| pair[0] <= x - left && x - left < pair[1]) else {
+            return false;
+        };
+        let Some((anchor, caret)) = edit_word_range(&self.edit_buffer, start + index) else {
+            return false;
+        };
+        self.edit_sel_anchor = Some(anchor);
+        self.edit_caret = caret;
+        self.edit_drag = false;
+        self.edit_mouse = None;
+        true
+    }
+
     fn zoom_reset(&mut self, cx: &mut Context<Self>) {
         self.set_zoom(1.0, cx);
     }
@@ -2070,9 +2090,29 @@ mod persistence {
     }
 }
 
+fn edit_word_range(text: &str, index: usize) -> Option<(usize, usize)> {
+    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let (byte, ch) = text.char_indices().nth(index)?;
+    if !is_word(&ch) {
+        return None;
+    }
+    let before = text[..byte].chars().rev().take_while(is_word).count();
+    let after = text[byte..].chars().take_while(is_word).count();
+    Some((index - before, index + after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_word_uses_character_offsets_and_excludes_separators() {
+        let text = "Да,\nтест_2!";
+        assert_eq!(edit_word_range(text, 0), Some((0, 2)));
+        assert_eq!(edit_word_range(text, 3), None);
+        assert_eq!(edit_word_range(text, 9), Some((4, 10)));
+        assert_eq!(edit_word_range(text, 10), None);
+    }
 
     #[test]
     fn scroll_extent_adds_blank_space_and_stops_at_sheet_end() {
