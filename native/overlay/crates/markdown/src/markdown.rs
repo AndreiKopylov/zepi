@@ -115,6 +115,8 @@ pub struct MarkdownStyle {
     pub block_quote: TextStyleRefinement,
     pub link: TextStyleRefinement,
     pub link_callback: Option<LinkStyleCallback>,
+    pub link_url_color: Option<Hsla>,
+    pub list_marker_color: Option<Hsla>,
     pub rule_color: Hsla,
     pub block_quote_border_color: Hsla,
     pub block_quote_kind_colors: BlockQuoteKindColors,
@@ -152,6 +154,8 @@ impl Default for MarkdownStyle {
             block_quote: Default::default(),
             link: Default::default(),
             link_callback: None,
+            link_url_color: None,
+            list_marker_color: None,
             rule_color: Default::default(),
             block_quote_border_color: Default::default(),
             block_quote_kind_colors: Default::default(),
@@ -3212,9 +3216,11 @@ impl Element for MarkdownElement {
                                     .child(checkbox)
                                     .into_any_element()
                             } else if let Some(bullet_index) = builder.next_bullet_index() {
-                                div().child(format!("{}.", bullet_index)).into_any_element()
+                                div().when_some(self.style.list_marker_color, |el, color| el.text_color(color))
+                                    .child(format!("{bullet_index}.")).into_any_element()
                             } else {
-                                div().child("•").into_any_element()
+                                div().when_some(self.style.list_marker_color, |el, color| el.text_color(color))
+                                    .child("•").into_any_element()
                             };
                             self.push_markdown_list_item(&mut builder, bullet, range, markdown_end);
                         }
@@ -3249,16 +3255,19 @@ impl Element for MarkdownElement {
                                 link_destination = Some(dest_url);
                             }
                         }
-                        MarkdownTag::Link { dest_url, .. } => {
+                        MarkdownTag::Link { dest_url, link_type, .. } => {
                             if builder.code_block_stack.is_empty() {
                                 builder.link_depth += 1;
                                 builder.push_link(dest_url.clone(), range.clone());
-                                let style = self
-                                    .style
-                                    .link_callback
-                                    .as_ref()
+                                let style = self.style.link_callback.as_ref()
                                     .and_then(|callback| callback(dest_url, cx))
-                                    .unwrap_or_else(|| self.style.link.clone());
+                                    .unwrap_or_else(|| {
+                                        let mut style = self.style.link.clone();
+                                        if matches!(link_type, pulldown_cmark::LinkType::Autolink | pulldown_cmark::LinkType::Email) {
+                                            style.color = self.style.link_url_color.or(style.color);
+                                        }
+                                        style
+                                    });
                                 builder.push_text_style(style)
                             }
                         }
@@ -3511,10 +3520,16 @@ impl Element for MarkdownElement {
                     MarkdownTagEnd::Strikethrough => builder.pop_text_style(),
                     MarkdownTagEnd::Link if self.style.links_as_text => {
                         if let Some(url) = link_destination.take() {
+                            if let Some(color) = self.style.link_url_color {
+                                builder.push_text_style(TextStyleRefinement { color: Some(color), ..Default::default() });
+                            }
                             builder.push_text(
                                 &format!(" ({url})"),
                                 builder.current_source_index..range.end,
                             );
+                            if self.style.link_url_color.is_some() {
+                                builder.pop_text_style();
+                            }
                         }
                     }
                     MarkdownTagEnd::Link => {

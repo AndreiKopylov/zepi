@@ -184,15 +184,26 @@ impl Render for PiVoiceSettingsView {
             .and_then(|status| status.as_ref().ok())
             .and_then(Option::as_ref);
         v_flex().size_full().px_8().py_4().gap_4()
-            .child(h_flex().gap_2()
-                .child(Label::new("Voice input"))
-                .child(Switch::new("voice-enabled", self.config.enabled.into())
-                    .tab_index(0isize)
-                    .aria_label("Enable voice input")
-                    .on_click(cx.listener(|view, state, _, cx| {
-                        view.save(Config { enabled: *state == ToggleState::Selected, ..view.config.clone() }, cx);
-                    }))))
-            .child(Label::new("Local dictation with whisper.cpp and Whisper Turbo Q5. Only text is inserted into your draft; nothing is sent automatically.").size(LabelSize::Small).color(Color::Muted))
+            .child(v_flex().gap_1()
+                .child(h_flex().gap_2()
+                    .child(Label::new("Voice input"))
+                    .child(Switch::new("voice-enabled", self.config.enabled.into())
+                        .tab_index(0isize)
+                        .aria_label("Enable voice input")
+                        .on_click(cx.listener(|view, state, _, cx| {
+                            view.save(Config { enabled: *state == ToggleState::Selected, ..view.config.clone() }, cx);
+                        }))))
+                .child(Label::new("Local dictation with whisper.cpp and Whisper Turbo Q5. Only text is inserted into your draft; nothing is sent automatically.").size(LabelSize::Small).color(Color::Muted))
+                .child(div().min_h(px(16.)).flex_none().pt_1().child(Label::new(match &self.update_status {
+                    Some(Ok(Some(update))) => format!("Update available: v{}.", update.version),
+                    Some(Ok(None)) => "Already up to date.".to_owned(),
+                    Some(Err(message)) => message.clone(),
+                    None => "Voice settings save immediately; Check for update compares with the latest whisper.cpp release.".to_owned(),
+                }).size(LabelSize::Small).color(match &self.update_status {
+                    Some(Err(_)) => Color::Error,
+                    Some(_) => Color::Success,
+                    None => Color::Muted,
+                }))))
             .child(v_flex().gap_3().pt_4().border_t_1().border_color(cx.theme().colors().border_variant)
                 .child(Label::new("Setup"))
                 .child(Label::new(if let Some(version) = &version {
@@ -225,14 +236,7 @@ impl Render for PiVoiceSettingsView {
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.save(Config { install_dir: None, ..view.config.clone() }, cx);
                         })))))
-                .when_some(self.update_status.clone().filter(|_| installed), |this, status| {
-                    let (message, color) = match status {
-                        Ok(Some(update)) => (format!("Update available: v{}.", update.version), Color::Success),
-                        Ok(None) => ("Already up to date.".to_owned(), Color::Muted),
-                        Err(message) => (message, Color::Error),
-                    };
-                    this.child(Label::new(message).size(LabelSize::Small).color(color))
-                }))
+            )
             .child(v_flex().gap_2()
                 .child(Label::new("Recognition engine"))
                 .child(h_flex().child(self.choice("voice-backend", &[("CPU", Backend::Cpu), ("NVIDIA CUDA", Backend::Cuda)],

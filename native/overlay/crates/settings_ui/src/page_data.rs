@@ -9100,7 +9100,7 @@ fn ai_page(_: &App) -> SettingsPage {
     SettingsPage {
         title: "AI",
         items: vec![
-            SettingsPageItem::Guide("Everything the pi agent uses for tasks lives in this section.\nGeneral: pi version, updates, configuration files and the HTTP proxy.\nModels: providers, credentials, the default model, which models are enabled and per-model overrides.\nTools: the default tool list that new tasks start with.\nMCP: user-level servers from mcp.json, with sign-in and per-server exposure.\nSkills: user-level skills that tasks can load on demand.\nBrowser use: the browser Zepi drives for web tasks."),
+            SettingsPageItem::Guide("Everything the pi agent uses for tasks lives in this section.\nGeneral: pi version, updates, configuration files and the HTTP proxy.\nModels: providers, credentials, the default model, which models are enabled and per-model overrides.\nTools: the default tool list that new tasks start with.\nMCP: user-level servers from mcp.json, with sign-in and per-server exposure.\nSkills: user-level skills that tasks can load on demand.\nAppearance: the color theme for pi chat and the composer.\nBrowser use: the browser Zepi drives for web tasks."),
             SettingsPageItem::SubPageLink(SubPageLink {
                 title: "General".into(),
                 r#type: Default::default(),
@@ -9154,6 +9154,16 @@ fn ai_page(_: &App) -> SettingsPage {
                 in_json: false,
                 files: USER,
                 render: crate::pi_settings::render_pi_skills_page,
+            }),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Appearance".into(),
+                r#type: Default::default(),
+                json_path: Some("ai.pi.appearance"),
+                description: Some("Color theme for pi chat and the composer.".into()),
+                search_aliases: &["ai", "pi", "theme", "color", "composer", "chat"],
+                in_json: false,
+                files: USER,
+                render: crate::pi_settings::render_pi_appearance_page,
             }),
             SettingsPageItem::SubPageLink(SubPageLink {
                 title: "Browser use".into(),

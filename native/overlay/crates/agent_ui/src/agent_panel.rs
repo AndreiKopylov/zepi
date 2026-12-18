@@ -73,6 +73,7 @@ use feature_flags::{CreateThreadToolFeatureFlag, FeatureFlagAppExt as _};
 
 use fs::Fs;
 use futures::FutureExt as _;
+use git_ui::{commit_view::CommitView, git_panel::DraggedCommit};
 use gpui::{
     Action, Anchor, Animation, AnimationExt, AnyElement, App, AsyncWindowContext, ClipboardItem,
     Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyContext, Pixels, Subscription,
@@ -6700,6 +6701,11 @@ impl AgentPanel {
             .bottom_0()
             .left_0()
             .bg(cx.theme().colors().drop_target_background)
+            .when(self.visible_conversation_view().is_some(), |target| {
+                target
+                    .drag_over::<DraggedCommit>(|this, _, _, _| this.visible())
+                    .on_drop(cx.listener(Self::drop_commit))
+            })
             .drag_over::<DraggedTab>(|this, _, _, _| this.visible())
             .drag_over::<DraggedSelection>(|this, _, _, _| this.visible())
             .when(is_local, |this| {
@@ -6710,12 +6716,7 @@ impl AgentPanel {
                     return;
                 }
 
-                let item = tab.pane.read(cx).item_for_index(tab.ix);
-                let project_paths = item
-                    .and_then(|item| item.project_path(cx))
-                    .into_iter()
-                    .collect::<Vec<_>>();
-                this.handle_drop(project_paths, vec![], window, cx);
+                this.zepi_drop_tab(tab, window, cx);
             }))
             .on_drop(
                 cx.listener(move |this, selection: &DraggedSelection, window, cx| {
@@ -6800,7 +6801,35 @@ impl AgentPanel {
         });
     }
 
+    fn drop_commit(&mut self, commit: &DraggedCommit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self
+            .visible_conversation_view()
+            .and_then(|view| view.read(cx).active_thread())
+        else {
+            return;
+        };
+        let editor = thread.read(cx).message_editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.insert_context_crease(
+                MentionUri::GitCommit {
+                    sha: commit.sha.to_string(),
+                    subject: commit.subject.to_string(),
+                    repository: commit.repository.display().to_string(),
+                },
+                window,
+                cx,
+            );
+            editor.focus_handle(cx).focus(window, cx);
+        });
+    }
+
     pub fn zepi_drop_tab(&mut self, tab: &DraggedTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = tab.item.downcast::<CommitView>()
+            && let Some(commit) = view.read(cx).dragged_commit(cx)
+        {
+            self.drop_commit(&commit, window, cx);
+            return;
+        }
         let item = tab.pane.read(cx).item_for_index(tab.ix);
         let project_paths = item
             .and_then(|item| item.project_path(cx))

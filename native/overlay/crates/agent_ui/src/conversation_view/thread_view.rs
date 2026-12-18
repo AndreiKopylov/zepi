@@ -554,7 +554,13 @@ fn render_cat_numbered_code_block(
     // the copy button via a single `SharedString` (cheap `Arc` clones) instead
     // of cloning the underlying `String`.
     let code: SharedString = code.into();
-    let code_runs = highlight_code_runs(&code, language.as_ref(), code_text_style, &markdown_style);
+    let code_runs = if !show_gutter && (code.starts_with("diff --git ") || code.starts_with("--- ") || code.starts_with("@@ "))
+        && let Some(palette) = crate::zepi_theme::palette(cx)
+    {
+        tool_diff_runs(&code, code_text_style, &palette)
+    } else {
+        highlight_code_runs(&code, language.as_ref(), code_text_style, &markdown_style)
+    };
     let code_text = StyledText::new(code.clone()).with_runs(code_runs);
 
     let code_block_id = format!("read-file-code-block-{copy_button_id}");
@@ -607,6 +613,25 @@ fn render_cat_numbered_code_block(
         .into_any_element()
 }
 
+fn tool_diff_runs(code: &str, mut style: TextStyle, palette: &crate::zepi_theme::PiPalette) -> Vec<TextRun> {
+    let base = style.color;
+    let mut in_hunk = false;
+    code.split_inclusive('\n').map(|line| {
+        if line.starts_with("@@ ") {
+            in_hunk = true;
+        } else if line.starts_with("diff --git ") {
+            in_hunk = false;
+        }
+        style.color = match line.as_bytes()[0] {
+            b'+' if in_hunk => palette.tool_diff_added,
+            b'-' if in_hunk => palette.tool_diff_removed,
+            b' ' if in_hunk => palette.tool_diff_context,
+            _ => None,
+        }.unwrap_or(base);
+        style.to_run(line.len())
+    }).collect()
+}
+
 fn highlight_code_runs(
     code: &str,
     language: Option<&Arc<Language>>,
@@ -646,6 +671,23 @@ fn highlight_code_runs(
 #[cfg(test)]
 mod numbered_code_block_tests {
     use super::*;
+
+    #[test]
+    fn tool_diff_colors_only_hunk_lines() {
+        let palette = crate::zepi_theme::PiPalette {
+            tool_diff_added: Some(gpui::green()),
+            tool_diff_removed: Some(gpui::red()),
+            tool_diff_context: Some(gpui::blue()),
+            ..Default::default()
+        };
+        let code = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n текст\n-old\n+new";
+        let runs = tool_diff_runs(code, TextStyle::default(), &palette);
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), code.len());
+        assert_eq!(runs[1].color, TextStyle::default().color);
+        assert_eq!(runs[3].color, gpui::blue());
+        assert_eq!(runs[4].color, gpui::red());
+        assert_eq!(runs[5].color, gpui::green());
+    }
 
     #[test]
     fn parses_cat_numbered_markdown_code_block() {
@@ -6075,7 +6117,7 @@ impl ThreadView {
                                         .children(summary.blocks().enumerate().map(
                                             |(content_ix, content)| {
                                                 self.render_output_content_block(
-                                                    entry_ix, content_ix, content, None, true,
+                                                    entry_ix, content_ix, content, None, None, true,
                                                     window, cx,
                                                 )
                                             },
@@ -6588,10 +6630,15 @@ impl ThreadView {
                                 cx.listener(Self::handle_message_editor_chat_with_follow),
                             )
                             .when(zepi, |this| {
+                                let palette = crate::zepi_theme::palette(cx).unwrap_or_default();
                                 this.rounded_md()
                                     .border_1()
-                                    .border_color(cx.theme().colors().border_variant)
-                                    .bg(cx.theme().colors().editor_background)
+                                    .border_color(if focus_handle.contains_focused(window, cx) {
+                                        palette.border_accent.or(palette.border)
+                                    } else {
+                                        palette.border
+                                    }.unwrap_or(cx.theme().colors().border_variant))
+                                    .bg(palette.user_bg.unwrap_or(cx.theme().colors().editor_background))
                             })
                             .child(self.message_editor.clone())
                             .when(has_messages || zepi, |this| {
@@ -7738,6 +7785,7 @@ impl ThreadView {
             label,
             self.thinking_effort_menu_handle.is_deployed(),
             standalone,
+            None,
         );
 
         PopoverMenu::new("effort-selector")
@@ -7836,7 +7884,8 @@ impl ThreadView {
                     if (is_editor_empty && !is_generating) || needs_review {
                         this.disabled(true).icon_color(Color::Muted)
                     } else {
-                        this.icon_color(Color::Accent)
+                        this.icon_color(crate::zepi_theme::palette(cx).and_then(|p| p.accent)
+                            .map(Color::Custom).unwrap_or(Color::Accent))
                     }
                 })
                 .tooltip(move |_window, cx| {
@@ -8556,13 +8605,19 @@ impl ThreadView {
             )
         };
 
+        // Adjacent rows share a turn, including hundreds of collapsed tool calls.
+        let turn_activity = RefCell::new(None);
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
                 let prompt_marks = this.render_prompt_bookmarks(index, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
-                    let rendered = this.render_entry(index, entries.len(), entry, prompt_marks, window, cx);
+                    let mut activity = turn_activity.borrow_mut();
+                    if activity.as_ref().is_none_or(|&(first, end, _, _)| !(first..end).contains(&index)) {
+                        *activity = this.zepi_activity(index, cx);
+                    }
+                    let rendered = this.render_entry(index, entries.len(), entry, prompt_marks, activity.as_ref(), window, cx);
                     centered_container(rendered.into_any_element()).into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
@@ -8593,11 +8648,13 @@ impl ThreadView {
         let mut first = None;
         let mut count = 0;
         let mut preview = String::new();
-        for (index, entry) in entries.iter().enumerate().take(end).skip(start) {
+        // Count every step, but format only the latest one.
+        for (index, entry) in entries.iter().enumerate().take(end).skip(start).rev() {
             match entry {
                 AgentThreadEntry::ToolCall(tool) => {
-                    first.get_or_insert(index);
+                    first = Some(index);
                     count += 1;
+                    if count > 1 { continue; }
                     let label = tool.label.read(cx).source().to_string();
                     preview = match zepi_tool_input_summary(tool) {
                         Some(summary) => format!("{label} · {summary}"),
@@ -8605,10 +8662,11 @@ impl ThreadView {
                     };
                 }
                 AgentThreadEntry::AssistantMessage(message) => {
-                    for chunk in &message.chunks {
+                    for chunk in message.chunks.iter().rev() {
                         if let AssistantMessageChunk::Thought { block, .. } = chunk {
-                            first.get_or_insert(index);
+                            first = Some(index);
                             count += 1;
+                            if count > 1 { continue; }
                             let text = block.to_markdown(cx);
                             let last_line = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("");
                             preview = if last_line.is_empty() { "Thinking".into() } else { format!("Thinking · {last_line}") };
@@ -8627,11 +8685,11 @@ impl ThreadView {
         total_entries: usize,
         entry: &AgentThreadEntry,
         prompt_marks: Option<AnyElement>,
+        activity: Option<&(usize, usize, usize, String)>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let activity = self.zepi_activity(entry_ix, cx);
-        let activity_collapsed = activity.as_ref().is_some_and(|(first, _, _, _)|
+        let activity_collapsed = activity.is_some_and(|(first, _, _, _)|
             !self.entry_view_state.read(cx).expanded_activity.contains(first));
         let is_thread_bottom = entry_ix + 1 == total_entries;
         let is_indented = entry.is_indented();
@@ -8730,8 +8788,6 @@ impl ThreadView {
                                     })
                                     .when(std::env::var_os("ZEPI_ROOT").is_some(), |this| {
                                         this.px_3().py_3().rounded(px(8.))
-                                            .bg(cx.theme().colors().panel_background)
-                                            .border_color(cx.theme().colors().panel_background)
                                     })
                                     .when(
                                         self.chat_navigation.highlights(
@@ -8872,7 +8928,7 @@ impl ThreadView {
                                     div()
                                         .id(("assistant-message-chunk", chunk_ix))
                                         .child(self.render_message_content(
-                                            entry_ix, chunk_ix, block, window, cx,
+                                            entry_ix, chunk_ix, block, None, window, cx,
                                         ))
                                         .into_any_element()
                                 })
@@ -9012,9 +9068,10 @@ impl ThreadView {
             }
         };
 
-        let primary = if let Some((first, end, count, preview)) = activity.filter(|(first, _, _, _)| *first == entry_ix) {
+        let primary = if let Some(&(first, end, count, ref preview)) = activity.filter(|(first, _, _, _)| *first == entry_ix) {
             let running = end == total_entries && self.zepi_is_generating(cx);
             let open = !activity_collapsed;
+            let muted = crate::zepi_theme::palette(cx).and_then(|p| p.muted).map(Color::Custom).unwrap_or(Color::Muted);
             v_flex().w_full()
                 .child(h_flex().id(("execution-activity", first)).debug_selector(move || format!("execution-activity-{first}")).mx_5().my_2().py_2().gap_2()
                     .cursor_pointer().overflow_hidden()
@@ -9026,13 +9083,13 @@ impl ThreadView {
                         cx.notify();
                     }))
                     .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .size(IconSize::Small).color(Color::Muted))
+                        .size(IconSize::Small).color(muted))
                     .when(running, |row| row.child(GeneratingSpinnerElement::new(SpinnerVariant::Dots)))
                     .child(Label::new(format!("{} · {count} {}", if running { "Working" } else { "Activity" }, if count == 1 { "step" } else { "steps" }))
-                        .size(LabelSize::Small).color(Color::Muted))
+                        .size(LabelSize::Small).color(muted))
                     .when(!open, |row| row.child(div().flex_1().min_w_0().overflow_hidden()
-                        .child(Label::new(util::truncate_and_trailoff(&preview, 140).to_string())
-                            .truncate().size(LabelSize::Small).color(Color::Muted)))))
+                        .child(Label::new(util::truncate_and_trailoff(preview, 140).to_string())
+                            .truncate().size(LabelSize::Small).color(muted)))))
                 .child(primary).into_any_element()
         } else { primary };
 
@@ -10066,6 +10123,7 @@ impl ThreadView {
         entry_ix: usize,
         chunk_ix: usize,
         content: &acp_thread::MessageContent,
+        text_color: Option<Hsla>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -10076,7 +10134,7 @@ impl ThreadView {
                 .filter(|(_, block)| block.visible_content(cx))
                 .map(|(block_ix, block)| {
                     let content = self.render_output_content_block(
-                        entry_ix, block_ix, block, None, false, window, cx,
+                        entry_ix, block_ix, block, None, text_color, false, window, cx,
                     );
                     div()
                         .id(("message-content-block", block_ix))
@@ -10101,6 +10159,7 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let thinking = crate::zepi_theme::palette(cx).and_then(|p| p.thinking_text.or(p.muted));
         let header_id = SharedString::from(format!("thinking-block-header-{}", entry_ix));
         let card_header_id = SharedString::from("inner-card-header");
 
@@ -10119,7 +10178,8 @@ impl ThreadView {
             }
         }
 
-        let panel_bg = ConversationView::surface_background(cx);
+        let panel_bg = crate::zepi_theme::palette(cx).and_then(|p| p.page_bg)
+            .unwrap_or_else(|| ConversationView::surface_background(cx));
 
         v_flex()
             .id(("thinking-block", chunk_ix))
@@ -10143,12 +10203,12 @@ impl ThreadView {
                             .child(
                                 Icon::new(IconName::ToolThink)
                                     .size(IconSize::Small)
-                                    .color(Color::Muted),
+                                    .color(thinking.map(Color::Custom).unwrap_or(Color::Muted)),
                             )
                             .child(
                                 div()
                                     .text_size(self.tool_name_font_size())
-                                    .text_color(cx.theme().colors().text_muted)
+                                    .text_color(thinking.unwrap_or(cx.theme().colors().text_muted))
                                     .child(self.zepi_pi_ui.hidden_thinking_label.clone().unwrap_or_else(|| "Thinking".into())),
                             ),
                     )
@@ -10188,7 +10248,7 @@ impl ThreadView {
                                 .overflow_hidden()
                                 .child(
                                     self.render_message_content(
-                                        entry_ix, chunk_ix, chunk, window, cx,
+                                        entry_ix, chunk_ix, chunk, thinking, window, cx,
                                     ),
                                 ),
                         )
@@ -10569,7 +10629,7 @@ impl ThreadView {
                     .pl_3()
                     .border_l_2()
                     .border_color(cx.theme().colors().border)
-                    .child(self.render_message_content(entry_ix, 0, &message.content, window, cx)),
+                    .child(self.render_message_content(entry_ix, 0, &message.content, None, window, cx)),
             )
     }
 
@@ -11124,6 +11184,7 @@ impl ThreadView {
         cx: &Context<Self>,
     ) -> Div {
         let is_zepi = self.agent_id.as_ref() == "zepi-pi";
+        let palette = crate::zepi_theme::palette(cx).unwrap_or_default();
         let has_location = tool_call.locations.len() == 1;
         let card_header_id = SharedString::from(format!("inner-tool-call-header-{entry_ix}"));
 
@@ -11506,7 +11567,7 @@ impl ThreadView {
                             window,
                             cx,
                         )
-                        .bg(self.tool_card_header_bg(cx)),
+                        .bg(self.tool_card_header_bg(tool_call.status(), cx)),
                     ).when_some(tool_call.duration, |this, duration| {
                         this.child(Label::new(zepi_tool_duration_label(duration))
                             .size(LabelSize::XSmall).color(Color::Muted))
@@ -11536,7 +11597,10 @@ impl ThreadView {
                             .when(use_card_layout, |this| {
                                 this.p_0p5()
                                     .rounded_t(rems_from_px(5_f32))
-                                    .bg(self.tool_card_header_bg(cx))
+                                    .bg(self.tool_card_header_bg(tool_call.status(), cx))
+                            })
+                            .when(is_zepi && !use_card_layout, |this| {
+                                this.rounded_sm().bg(self.tool_card_header_bg(tool_call.status(), cx))
                             })
                             .child(self.render_tool_call_label(
                                 entry_ix,
@@ -11561,7 +11625,7 @@ impl ThreadView {
                                             tool_call.duration.filter(|duration| !is_zepi || duration.as_secs() >= 1),
                                             |this, duration| {
                                                 this.child(Label::new(if is_zepi { duration_alt_display(duration).to_string() } else { zepi_tool_duration_label(duration) })
-                                                    .size(LabelSize::XSmall).color(Color::Muted))
+                                                    .size(LabelSize::XSmall).color(palette.faint.map(Color::Custom).unwrap_or(Color::Muted)))
                                             },
                                         ),
                                     )
@@ -11644,7 +11708,7 @@ impl ThreadView {
                                                     } else {
                                                         this.child(
                                                             Icon::new(IconName::Close)
-                                                                .color(Color::Error)
+                                                                .color(palette.error.map(Color::Custom).unwrap_or(Color::Error))
                                                                 .size(IconSize::Small),
                                                         )
                                                     }
@@ -12998,17 +13062,32 @@ impl ThreadView {
         let is_zepi = self.agent_id.as_ref() == "zepi-pi";
         let input_summary = if is_zepi { zepi_tool_input_summary(tool_call) } else { None };
         let has_location = tool_call.locations.len() == 1;
+        let palette = crate::zepi_theme::palette(cx).unwrap_or_default();
+        let muted = palette.muted.map(Color::Custom).unwrap_or(Color::Muted);
+        let mut title_style = crate::zepi_theme::style_markdown_muted(
+            MarkdownStyle::themed(MarkdownFont::Agent, window, cx).with_muted_text(cx), cx,
+        );
+        title_style.prevent_mouse_interaction = is_zepi || has_location;
+        if let Some(color) = palette.tool_title {
+            title_style.base_text_style.color = color;
+        }
         let is_file = matches!(tool_call.kind(), acp_v2::ToolKind::Edit) && has_location;
         let is_subagent_tool_call = tool_call.is_subagent();
 
         let file_icon = if has_location {
             FileIcons::get_icon(&tool_call.locations[0].path, cx)
-                .map(|from_path| if is_zepi { Icon::from_path(from_path) } else { Icon::from_path(from_path).color(Color::Muted) })
-                .unwrap_or(Icon::new(IconName::ToolPencil).color(Color::Muted))
+                .map(|from_path| if is_zepi { Icon::from_path(from_path) } else { Icon::from_path(from_path).color(muted) })
+                .unwrap_or(Icon::new(IconName::ToolPencil).color(muted))
         } else {
-            Icon::new(IconName::ToolPencil).color(Color::Muted)
+            Icon::new(IconName::ToolPencil).color(muted)
         };
 
+        let icon_color = match tool_call.status() {
+            ToolCallStatus::Completed => palette.success,
+            ToolCallStatus::Failed | ToolCallStatus::Rejected => palette.error,
+            ToolCallStatus::WaitingForConfirmation => palette.warning,
+            _ => None,
+        }.map(Color::Custom).unwrap_or(muted);
         let interrupted_edit = is_file && has_failed && has_diff_changes;
         let tool_icon = if interrupted_edit {
             div()
@@ -13017,10 +13096,10 @@ impl ThreadView {
                     Some(
                         IconDecoration::new(
                             IconDecorationKind::Triangle,
-                            self.tool_card_header_bg(cx),
+                            self.tool_card_header_bg(tool_call.status(), cx),
                             cx,
                         )
-                        .color(cx.theme().status().warning)
+                        .color(palette.warning.unwrap_or(cx.theme().status().warning))
                         .position(gpui::Point {
                             x: px(-2.),
                             y: px(-2.),
@@ -13033,7 +13112,7 @@ impl ThreadView {
         } else if is_subagent_tool_call {
             Icon::new(self.agent_icon)
                 .size(IconSize::Small)
-                .color(Color::Muted)
+                .color(icon_color)
                 .into_any_element()
         } else {
             Icon::new(match tool_call.kind() {
@@ -13049,7 +13128,7 @@ impl ThreadView {
                 _ => IconName::ToolHammer,
             })
             .size(IconSize::Small)
-            .color(Color::Muted)
+            .color(icon_color)
             .into_any_element()
         };
 
@@ -13093,17 +13172,13 @@ impl ThreadView {
                     .child(
                         self.render_markdown(
                             tool_call.label.clone(),
-                            MarkdownStyle {
-                                prevent_mouse_interaction: true,
-                                ..crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx)
-                                    .with_muted_text(cx)
-                            },
+                            title_style,
                             cx,
                         ),
                     )
                     .when_some(input_summary.clone(), |row, summary| row.child(
                         div().flex_1().min_w_0().child(
-                            Label::new(format!("· {summary}")).size(LabelSize::Small).color(Color::Muted).buffer_font(cx).truncate(),
+                            Label::new(format!("· {summary}")).size(LabelSize::Small).color(muted).buffer_font(cx).truncate(),
                         ),
                     ))
                     .when(!is_zepi, |label| label
@@ -13117,12 +13192,12 @@ impl ThreadView {
                     .w_full()
                     .child(self.render_markdown(
                         tool_call.label.clone(),
-                        MarkdownStyle { prevent_mouse_interaction: is_zepi, ..crate::zepi_theme::style_markdown_muted(MarkdownStyle::themed(MarkdownFont::Agent, window, cx).with_muted_text(cx), cx) },
+                        title_style,
                         cx,
                     ))
                     .when_some(input_summary.clone(), |row, summary| row.child(
                         div().flex_1().min_w_0().child(
-                            Label::new(format!("· {summary}")).size(LabelSize::Small).color(Color::Muted).buffer_font(cx).truncate(),
+                            Label::new(format!("· {summary}")).size(LabelSize::Small).color(muted).buffer_font(cx).truncate(),
                         ),
                     ))
                     .into_any()
@@ -13234,6 +13309,7 @@ impl ThreadView {
                 context_ix,
                 block.as_view(),
                 Some(tool_call),
+                None,
                 card_layout,
                 window,
                 cx,
@@ -13388,6 +13464,7 @@ impl ThreadView {
         context_ix: usize,
         content: acp_thread::ContentBlockView<'_>,
         tool_call: Option<&ToolCall>,
+        text_color: Option<Hsla>,
         card_layout: bool,
         window: &Window,
         cx: &Context<Self>,
@@ -13404,11 +13481,11 @@ impl ThreadView {
                     cx,
                 )
             } else {
-                let rendered = self.render_markdown(
-                    markdown.clone(),
-                    crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx),
-                    cx,
-                );
+                let mut style = crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx);
+                if let Some(color) = text_color {
+                    style.base_text_style.color = color;
+                }
+                let rendered = self.render_markdown(markdown.clone(), style, cx);
                 self.with_chat_bookmark_highlights(rendered, entry_ix, markdown, cx)
                     .into_any()
             }
@@ -13594,7 +13671,11 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let markdown_style = crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx);
+        let mut markdown_style = crate::zepi_theme::style_markdown(MarkdownStyle::themed(MarkdownFont::Agent, window, cx), cx);
+        if let Some(color) = crate::zepi_theme::palette(cx).and_then(|p| p.tool_output) {
+            markdown_style.base_text_style.color = color;
+            markdown_style.code_block.text.color = Some(color);
+        }
         let output = self
             .render_numbered_read_file_output(
                 markdown.clone(),
@@ -13888,6 +13969,7 @@ impl ThreadView {
         let title = state.title(thread_title);
 
         let status_icon = format!("status-icon-{}", entry_ix);
+        let palette = crate::zepi_theme::palette(cx).unwrap_or_default();
         let diff_stat_id = format!("subagent-diff-{}", entry_ix);
 
         let icon =
@@ -13909,13 +13991,13 @@ impl ThreadView {
                     .child(
                         Icon::new(IconName::Close)
                             .size(IconSize::Small)
-                            .color(Color::Error),
+                            .color(palette.error.map(Color::Custom).unwrap_or(Color::Error)),
                     )
                     .tooltip(Tooltip::text("Subagent Failed"))
                     .into_any_element(),
                 SubagentStatus::Completed => Icon::new(IconName::Check)
                     .size(IconSize::Small)
-                    .color(Color::Success)
+                    .color(palette.success.map(Color::Custom).unwrap_or(Color::Success))
                     .into_any_element(),
                 SubagentStatus::Idle => div()
                     .id(status_icon)
@@ -13974,7 +14056,13 @@ impl ThreadView {
                     .w_full()
                     .justify_between()
                     .when(!has_no_title_or_canceled, |this| {
-                        this.bg(self.tool_card_header_bg(cx))
+                        let status = match state.status {
+                            SubagentStatus::Completed => ToolCallStatus::Completed,
+                            SubagentStatus::Failed => ToolCallStatus::Failed,
+                            SubagentStatus::Canceled => ToolCallStatus::Canceled,
+                            _ => ToolCallStatus::Pending,
+                        };
+                        this.bg(self.tool_card_header_bg(status, cx))
                     })
                     .child(
                         h_flex()
@@ -14198,9 +14286,17 @@ impl ThreadView {
         }
     }
 
-    fn tool_card_header_bg(&self, cx: &Context<Self>) -> Hsla {
-        if let Some(c) = crate::zepi_theme::palette(cx).and_then(|p| p.tool_pending_bg) {
-            return c;
+    fn tool_card_header_bg(&self, status: ToolCallStatus, cx: &Context<Self>) -> Hsla {
+        if let Some(p) = crate::zepi_theme::palette(cx) {
+            let bg = match status {
+                ToolCallStatus::Completed => p.tool_success_bg,
+                ToolCallStatus::Failed | ToolCallStatus::Rejected => p.tool_error_bg,
+                ToolCallStatus::Canceled => p.card_bg,
+                _ => p.tool_pending_bg,
+            };
+            if let Some(color) = bg.or(p.tool_pending_bg) {
+                return color;
+            }
         }
         cx.theme()
             .colors()
@@ -14210,7 +14306,7 @@ impl ThreadView {
 
     fn tool_card_border_color(&self, cx: &Context<Self>) -> Hsla {
         crate::zepi_theme::palette(cx)
-            .and_then(|p| p.border)
+            .and_then(|p| p.border_muted.or(p.border))
             .map(|c| c.opacity(0.6))
             .unwrap_or_else(|| cx.theme().colors().border.opacity(0.8))
     }
@@ -14816,14 +14912,16 @@ impl ThreadView {
         let count = thread.pending_review_count(cx);
         // Live progress is already visible in the turn above; keep only the states
         // the turn cannot show: prompts, stops and bad outcomes.
+        let palette = crate::zepi_theme::palette(cx).unwrap_or_default();
+        let warning = palette.warning.map(Color::Custom).unwrap_or(Color::Warning);
         let label = if thread.is_cancelling() {
             Some(("Stopping · waiting for the current operation", Color::Muted))
         } else if thread.is_waiting_for_confirmation() {
             Some(("Waiting for input", Color::Muted))
         } else {
             match status {
-                acp_thread::ZepiTurnStatus::Failed => Some(("Run failed", Color::Error)),
-                acp_thread::ZepiTurnStatus::Interrupted => Some(("Outcome unknown", Color::Warning)),
+                acp_thread::ZepiTurnStatus::Failed => Some(("Run failed", palette.error.map(Color::Custom).unwrap_or(Color::Error))),
+                acp_thread::ZepiTurnStatus::Interrupted => Some(("Outcome unknown", warning)),
                 acp_thread::ZepiTurnStatus::Cancelled => Some(("Cancelled", Color::Muted)),
                 _ => None,
             }
@@ -14836,7 +14934,7 @@ impl ThreadView {
             row = row.child(Label::new(text).size(LabelSize::Small).color(color));
         }
         if count > 0 {
-            row = row.child(Label::new(format!("Awaiting review · {count} {}", if count == 1 {"file"} else {"files"})).size(LabelSize::Small).color(Color::Warning));
+            row = row.child(Label::new(format!("Awaiting review · {count} {}", if count == 1 {"file"} else {"files"})).size(LabelSize::Small).color(warning));
         }
         if status == acp_thread::ZepiTurnStatus::Interrupted {
             row = row.child(Label::new("Check history and changes before sending again.").size(LabelSize::Small).color(Color::Muted));
@@ -15623,6 +15721,7 @@ impl Render for ThreadView {
                         .min_h_0()
                         .relative()
                         .when(workspace::zepi_mode(), |this| this.min_h(px(160.)))
+                        .when_some(crate::zepi_theme::palette(cx).and_then(|p| p.page_bg), |this, bg| this.bg(bg))
                         .child(list)
                         .vertical_scrollbar_for(&list_state, window, cx)
                         .children(minimap)
@@ -16310,7 +16409,7 @@ pub(crate) fn open_link(
             }
             MentionUri::Diagnostics { .. } => {}
             MentionUri::TerminalSelection { .. } => {}
-            MentionUri::GitDiff { .. } => {}
+            MentionUri::GitCommit { .. } | MentionUri::GitDiff { .. } => {}
             MentionUri::MergeConflict { .. } => {}
             MentionUri::Rule { name, .. } => {
                 crate::ui::open_migrated_rule(workspace, &name, window, cx);

@@ -736,11 +736,13 @@ impl gpui::Render for SheetView {
                             let y = f32::from(ev.position.y) - oy;
                             if let Some(v) = handle.upgrade() {
                                 v.update(cx, |this, cx| {
-                                    let c = this.click_caret(x, y);
-                                    this.edit_caret = c;
-                                    this.edit_sel_anchor = Some(c);
-                                    this.edit_drag = true;
-                                    this.edit_mouse = Some((x, y));
+                                    if ev.click_count != 2 || !this.select_edit_word(x, y) {
+                                        let c = this.click_caret(x, y);
+                                        this.edit_caret = c;
+                                        this.edit_sel_anchor = Some(c);
+                                        this.edit_drag = true;
+                                        this.edit_mouse = Some((x, y));
+                                    }
                                     let fh = this.focus_handle.clone();
                                     window.focus(&fh, cx);
                                     cx.notify();

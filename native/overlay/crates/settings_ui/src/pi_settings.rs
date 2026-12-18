@@ -11,6 +11,7 @@ pub(crate) mod sections {
     pub(crate) const TOOLS: &str = "tools";
     pub(crate) const MCP: &str = "mcp";
     pub(crate) const SKILLS: &str = "skills";
+    pub(crate) const APPEARANCE: &str = "appearance";
 }
 
 pub(crate) struct PiSettingsView {
@@ -195,6 +196,10 @@ impl PiSettingsView {
                         }
                         view.notice = match operation.as_str() {
                             "status" => model_catalog_notice,
+                            "theme" | "theme-status" => {
+                                cx.refresh_windows();
+                                if operation == "theme" { "Color theme saved.".into() } else { String::new() }
+                            }
                             "check-update" => String::new(),
                             "import" => "Local pi configuration imported. New tasks will use these settings.".into(),
                             "defaults" => "Defaults saved for new tasks. Existing tasks keep their models.".into(),
@@ -533,6 +538,10 @@ impl PiSettingsView {
                                 view.save_defaults(window, cx);
                             }
                             "pi-thinking" => { view.thinking = value.clone(); view.save_defaults(window, cx); }
+                            "pi-theme" => {
+                                let expected = view.data.as_ref().map(|data| data["theme"].clone());
+                                view.request(json!({"operation":"theme", "theme":value, "expected":expected}), window, cx);
+                            }
                             "pi-custom-api" => view.custom_api = value.clone(),
                             _ => {}
                         }
@@ -570,6 +579,7 @@ impl Render for PiSettingsView {
                 sections::TOOLS => self.tools_page(cx),
                 sections::MCP => self.mcp_page(cx),
                 sections::SKILLS => self.skills_page(window, cx),
+                sections::APPEARANCE => self.appearance_page(window, cx),
                 _ => self.general_page(window, cx),
             }))
     }
@@ -582,6 +592,7 @@ impl PiSettingsView {
             sections::TOOLS => "Default tools".to_owned(),
             sections::MCP => "MCP servers".to_owned(),
             sections::SKILLS => "Skills".to_owned(),
+            sections::APPEARANCE => "Appearance".to_owned(),
             _ => {
                 let version = self.data.as_ref().and_then(|data| data["version"].as_str()).unwrap_or("1.10.0");
                 format!("pi {version} · Built into Zepi")
@@ -595,8 +606,87 @@ impl PiSettingsView {
             sections::TOOLS => "Tool defaults apply to new tasks; /reload adds them to an open task.",
             sections::MCP => "mcp.json changes apply to new tasks; an open task picks them up after /reload.",
             sections::SKILLS => "Skill toggles apply to new tasks; /reload refreshes an open task.",
+            sections::APPEARANCE => "Changes apply immediately to pi chat and the composer, not the editor.",
             _ => "Changes save straight to the pi configuration.",
         }
+    }
+
+    fn appearance_page(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let data = self.data.as_ref().unwrap_or(&Value::Null);
+        let label = |name: &str| match name {
+            "zepi-light/zepi-dark" => "Automatic (Zepi Light / Dark)".to_owned(),
+            "zepi-light" => "Zepi Light".to_owned(),
+            "zepi-dark" => "Zepi Dark".to_owned(),
+            _ => name.to_owned(),
+        };
+        let choices = data["themes"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .map(|name| (name.to_owned(), label(name))).collect();
+        let current = data["theme"].as_str().map(label).unwrap_or_else(|| "Default".into());
+        let selector = self.selector("pi-theme", current, choices, window, cx);
+        let folder = data["directory"].as_str().map(|dir| std::path::Path::new(dir).join("themes"));
+        let theme_file = data["theme"].as_str()
+            .and_then(|name| workspace::zepi_palette::active_theme_name(name, cx))
+            .filter(|name| data["themes"].as_array().is_some_and(|themes| themes.iter().any(|t| t.as_str() == Some(*name))))
+            .and_then(|name| folder.as_ref().map(|dir| dir.join(format!("{name}.json"))));
+        let palette = workspace::zepi_palette::palette(cx).unwrap_or_default();
+        let colors = cx.theme().colors();
+        let text = palette.text.unwrap_or(colors.text);
+        let muted = palette.muted.unwrap_or(colors.text_muted);
+        let card = palette.user_bg.unwrap_or(colors.editor_background);
+        let border = palette.border.unwrap_or(colors.border);
+        let tool = |icon, color, background, title: &'static str| {
+            h_flex().gap_2().px_2().py_1().rounded_sm().bg(background)
+                .child(Icon::new(icon).size(IconSize::Small).color(Color::Custom(color)))
+                .child(div().text_color(palette.tool_title.unwrap_or(text)).child(title))
+        };
+        let preview = v_flex().gap_3().p_3().rounded_md().border_1().border_color(border)
+            .bg(palette.page_bg.unwrap_or(colors.editor_background)).text_color(text)
+            .child(div().rounded_md().px_3().py_2().bg(card).text_color(palette.user_message_text.unwrap_or(text))
+                .child("Fix the test command."))
+            .child(div().text_color(palette.thinking_text.unwrap_or(muted)).child("Thinking · Checking the test runner…"))
+            .child(v_flex().gap_1()
+                .child(tool(IconName::Check, palette.success.unwrap_or(text), palette.tool_success_bg.unwrap_or(card), "Read package.json"))
+                .child(tool(IconName::Close, palette.error.unwrap_or(text), palette.tool_error_bg.unwrap_or(card), "Run npm test"))
+                .child(div().px_2().text_color(palette.tool_output.unwrap_or(text)).child("Missing script: test")))
+            .child(v_flex().p_2().rounded_md().bg(palette.card_bg.unwrap_or(card))
+                .border_1().border_color(palette.md_code_block_border.unwrap_or(border))
+                .child(div().text_color(palette.tool_diff_context.unwrap_or(text)).child("  scripts"))
+                .child(div().text_color(palette.tool_diff_removed.unwrap_or(text)).child("- tests: vitest"))
+                .child(div().text_color(palette.tool_diff_added.unwrap_or(text)).child("+ test: vitest")))
+            .child(h_flex().flex_wrap().gap_1().child("Run")
+                .child(div().px_1().rounded_sm().bg(card).text_color(palette.md_code.unwrap_or(text)).child("npm test"))
+                .child("or see the").child(div().text_color(palette.md_link.unwrap_or(text)).child("testing guide.")))
+            .child(div().rounded_md().border_1().border_color(palette.border_accent.unwrap_or(border)).bg(card).p_3()
+                .text_color(muted).child("Message pi…"));
+        v_flex().gap_4().pt_4().border_t_1().border_color(colors.border_variant)
+            .child(field("Color theme", selector))
+            .child(h_flex().flex_wrap().gap_2()
+                .child(Button::new("pi-edit-theme", "Edit Theme JSON").style(ButtonStyle::Outlined)
+                    .disabled(self.busy || theme_file.is_none())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(path) = theme_file.as_ref() else { return };
+                        if let Some(state) = workspace::AppState::try_global(cx).filter(|_| path.is_file()) {
+                            workspace::open_paths(std::slice::from_ref(path), state, workspace::OpenOptions::default(), cx).detach();
+                        } else {
+                            this.failed = true;
+                            this.notice = format!("Unable to open {}. Refresh the theme list.", path.display());
+                            cx.notify();
+                        }
+                    })))
+                .child(Button::new("pi-open-themes", "Open Themes Folder").style(ButtonStyle::Outlined)
+                    .disabled(folder.is_none()).on_click(move |_, _, cx| {
+                        if let Some(path) = &folder { cx.open_with_system(path); }
+                    }))
+                .child(Button::new("pi-refresh-themes", "Refresh").start_icon(Icon::new(IconName::RotateCw))
+                    .disabled(self.busy).on_click(cx.listener(|this, _, window, cx| {
+                        this.request(json!({"operation":"theme-status"}), window, cx);
+                    }))))
+            .when(data["themes"].as_array().is_some_and(Vec::is_empty), |page| {
+                page.child(Label::new("No themes found. Add a pi theme JSON file to the themes folder and refresh.")
+                    .size(LabelSize::Small).color(Color::Muted))
+            })
+            .child(field("Preview", preview))
+            .into_any_element()
     }
 
     fn general_page(&self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1636,6 +1726,15 @@ pub(crate) fn render_pi_mcp_page(
     cx: &mut Context<crate::SettingsWindow>,
 ) -> gpui::AnyElement {
     render_page(settings, sections::MCP, cx)
+}
+
+pub(crate) fn render_pi_appearance_page(
+    settings: &crate::SettingsWindow,
+    _: &gpui::ScrollHandle,
+    _: &mut Window,
+    cx: &mut Context<crate::SettingsWindow>,
+) -> gpui::AnyElement {
+    render_page(settings, sections::APPEARANCE, cx)
 }
 
 pub(crate) fn render_pi_skills_page(

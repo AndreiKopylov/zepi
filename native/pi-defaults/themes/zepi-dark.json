@@ -10,7 +10,7 @@
   "colors": {
     "accent": "primary",
     "border": "#393b41",
-    "borderAccent": "primary",
+    "borderAccent": "#5c6068",
     "borderMuted": "#43454a",
     "success": "#57965d",
     "error": "#fa6675",
