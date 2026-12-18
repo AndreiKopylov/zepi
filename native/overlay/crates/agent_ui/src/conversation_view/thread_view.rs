@@ -8556,13 +8556,19 @@ impl ThreadView {
             )
         };
 
+        // Adjacent rows share a turn, including hundreds of collapsed tool calls.
+        let turn_activity = RefCell::new(None);
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
                 let prompt_marks = this.render_prompt_bookmarks(index, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
-                    let rendered = this.render_entry(index, entries.len(), entry, prompt_marks, window, cx);
+                    let mut activity = turn_activity.borrow_mut();
+                    if activity.as_ref().is_none_or(|&(first, end, _, _)| !(first..end).contains(&index)) {
+                        *activity = this.zepi_activity(index, cx);
+                    }
+                    let rendered = this.render_entry(index, entries.len(), entry, prompt_marks, activity.as_ref(), window, cx);
                     centered_container(rendered.into_any_element()).into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
@@ -8593,11 +8599,13 @@ impl ThreadView {
         let mut first = None;
         let mut count = 0;
         let mut preview = String::new();
-        for (index, entry) in entries.iter().enumerate().take(end).skip(start) {
+        // Count every step, but format only the latest one.
+        for (index, entry) in entries.iter().enumerate().take(end).skip(start).rev() {
             match entry {
                 AgentThreadEntry::ToolCall(tool) => {
-                    first.get_or_insert(index);
+                    first = Some(index);
                     count += 1;
+                    if count > 1 { continue; }
                     let label = tool.label.read(cx).source().to_string();
                     preview = match zepi_tool_input_summary(tool) {
                         Some(summary) => format!("{label} · {summary}"),
@@ -8605,10 +8613,11 @@ impl ThreadView {
                     };
                 }
                 AgentThreadEntry::AssistantMessage(message) => {
-                    for chunk in &message.chunks {
+                    for chunk in message.chunks.iter().rev() {
                         if let AssistantMessageChunk::Thought { block, .. } = chunk {
-                            first.get_or_insert(index);
+                            first = Some(index);
                             count += 1;
+                            if count > 1 { continue; }
                             let text = block.to_markdown(cx);
                             let last_line = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("");
                             preview = if last_line.is_empty() { "Thinking".into() } else { format!("Thinking · {last_line}") };
@@ -8627,11 +8636,11 @@ impl ThreadView {
         total_entries: usize,
         entry: &AgentThreadEntry,
         prompt_marks: Option<AnyElement>,
+        activity: Option<&(usize, usize, usize, String)>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let activity = self.zepi_activity(entry_ix, cx);
-        let activity_collapsed = activity.as_ref().is_some_and(|(first, _, _, _)|
+        let activity_collapsed = activity.is_some_and(|(first, _, _, _)|
             !self.entry_view_state.read(cx).expanded_activity.contains(first));
         let is_thread_bottom = entry_ix + 1 == total_entries;
         let is_indented = entry.is_indented();
@@ -9012,7 +9021,7 @@ impl ThreadView {
             }
         };
 
-        let primary = if let Some((first, end, count, preview)) = activity.filter(|(first, _, _, _)| *first == entry_ix) {
+        let primary = if let Some(&(first, end, count, ref preview)) = activity.filter(|(first, _, _, _)| *first == entry_ix) {
             let running = end == total_entries && self.zepi_is_generating(cx);
             let open = !activity_collapsed;
             v_flex().w_full()
@@ -9031,7 +9040,7 @@ impl ThreadView {
                     .child(Label::new(format!("{} · {count} {}", if running { "Working" } else { "Activity" }, if count == 1 { "step" } else { "steps" }))
                         .size(LabelSize::Small).color(Color::Muted))
                     .when(!open, |row| row.child(div().flex_1().min_w_0().overflow_hidden()
-                        .child(Label::new(util::truncate_and_trailoff(&preview, 140).to_string())
+                        .child(Label::new(util::truncate_and_trailoff(preview, 140).to_string())
                             .truncate().size(LabelSize::Small).color(Color::Muted)))))
                 .child(primary).into_any_element()
         } else { primary };

@@ -11,7 +11,8 @@ through `[patch."https://github.com/zed-industries/gpui"]` in the overlay root C
 Local changes:
 - crates/gpui/src/elements/list.rs: kept as the Zepi fork (scrollbar drag/anchor state
   machine, resize freeze, uniform-height reset). Upstream converged on the same
-  reset_with_uniform_height API; its internal list refactor is not taken.
+  reset_with_uniform_height API; its internal list refactor is not taken. A child autoscroll
+  suspends tail following before the second layout so jumps from the bottom are honored.
 - crates/gpui_windows/src/window.rs: three-way merged (base Zed v1.32.0, theirs this rev),
   clean merge, upstream Windows changes taken.
 

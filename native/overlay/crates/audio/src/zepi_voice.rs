@@ -389,10 +389,13 @@ pub struct EngineUpdate {
 }
 
 pub fn check_update(installed: &str) -> Result<Option<EngineUpdate>> {
-    let stable = read_release("latest")?;
-    let Some(version) = newer_release(&stable.tag_name, installed)? else {
+    // The public releases/latest redirect has no API rate limit, so an up-to-date
+    // install is reported even when api.github.com is throttled on a shared IP.
+    let latest = latest_release_tag()?;
+    let Some(version) = newer_release(&latest, installed)? else {
         return Ok(None);
     };
+    let stable = read_release("latest")?;
     let (tag, assets) = if let Some(assets) = stable.windows_assets() {
         (stable.tag_name.clone(), assets)
     } else {
@@ -457,12 +460,52 @@ pub async fn update(root: &Path, update: &EngineUpdate) -> Result<()> {
     Ok(())
 }
 
+fn redirect_tag(url: &str) -> Option<&str> {
+    let tag = url.split("/tag/").nth(1)?.trim_end_matches('/');
+    (!tag.is_empty()).then_some(tag)
+}
+
+fn latest_release_tag() -> Result<String> {
+    let response = util::command::new_std_command(system_curl()?)
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "15",
+            "--user-agent",
+            "Zepi",
+            "--output",
+            "NUL",
+            "--write-out",
+            "%{redirect_url}",
+        ])
+        .arg(format!("{RELEASES}/latest"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()?;
+    ensure!(
+        response.status.success(),
+        "Could not reach GitHub. Try again later."
+    );
+    let url = String::from_utf8(response.stdout).context("GitHub returned an invalid redirect")?;
+    redirect_tag(&url)
+        .map(str::to_owned)
+        .context("GitHub returned an unexpected releases/latest redirect")
+}
+
 fn read_release(endpoint: &str) -> Result<Release> {
     let response = util::command::new_std_command(system_curl()?)
         .args([
             "-q",
             "--fail",
             "--silent",
+            "--show-error",
             "--proto",
             "=https",
             "--connect-timeout",
@@ -480,12 +523,15 @@ fn read_release(endpoint: &str) -> Result<Release> {
             "https://api.github.com/repos/ggml-org/whisper.cpp/releases/{endpoint}"
         ))
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()?;
-    ensure!(
-        response.status.success(),
-        "Could not reach GitHub. Try again later."
-    );
+    if !response.status.success() {
+        let stderr = String::from_utf8_lossy(&response.stderr);
+        if stderr.contains("403") || stderr.contains("429") {
+            bail!("GitHub API rate limit reached for this network. Try again later.");
+        }
+        bail!("Could not reach GitHub. Try again later.");
+    }
     serde_json::from_slice(&response.stdout).context("GitHub returned invalid release information")
 }
 
@@ -809,6 +855,16 @@ mod tests {
         config.enabled = false;
         assert!(!config.available(root));
         assert!(installed(root));
+    }
+
+    #[test]
+    fn latest_tag_is_read_from_the_public_redirect() {
+        assert_eq!(
+            redirect_tag("https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6"),
+            Some("v1.9.6")
+        );
+        assert_eq!(redirect_tag("https://github.com/ggml-org/whisper.cpp/releases"), None);
+        assert_eq!(redirect_tag("https://github.com/ggml-org/whisper.cpp/releases/tag/"), None);
     }
 
     #[test]

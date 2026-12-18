@@ -4,6 +4,21 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Jumping to a chat bookmark or minimap mark from the bottom of a pi chat now scrolls to the
+  target instead of snapping back to the tail.
+- Scrolling long pi responses with hundreds of collapsed activity steps no longer re-summarizes
+  the whole turn for every rendered row.
+- Model picker search no longer returns unrelated models for short queries: a single search
+  token must match within one metadata field instead of scattered letters across fields.
+- Voice input update check works when the GitHub API is rate-limited on a shared IP by resolving
+  the latest release through the public redirect, and reports the rate limit honestly otherwise.
+- Voice input settings show the update status in the same place and color as Browser use, with
+  an idle hint instead of an empty gap.
+
 ## [0.0.18] - 2026-12-17
 
 ### Fixed

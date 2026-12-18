@@ -1870,6 +1870,8 @@ impl Element for List {
             ) {
                 Ok(layout) => break layout,
                 Err(autoscroll_request) => {
+                    // The first layout may have resumed tail following before the child requested a jump.
+                    state.follow_state.stop_following();
                     state.set_scroll_anchor(Some(autoscroll_request));
                     autoscroll = false;
                 }
@@ -3346,6 +3348,49 @@ mod test {
         assert_eq!(offset.item_ix, 7);
         assert_eq!(offset.offset_in_item, px(40.));
         assert!(state.is_following_tail());
+    }
+
+    #[gpui::test]
+    fn test_child_autoscroll_from_tail_keeps_target_in_view(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1, crate::ListAlignment::Top, px(0.));
+        state.set_follow_mode(FollowMode::Tail);
+        let jump = Rc::new(Cell::new(false));
+        let draw = |cx: &mut VisualTestContext| {
+            let jump = jump.clone();
+            draw_list(
+                &state,
+                200.,
+                move |_| {
+                    let jump = jump.clone();
+                    canvas(
+                        move |bounds, window, _| {
+                            if jump.replace(false) {
+                                window.request_autoscroll(Bounds::from_corners(
+                                    point(bounds.left(), bounds.top() + px(40.)),
+                                    point(bounds.right(), bounds.top() + px(60.)),
+                                ));
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .h(px(600.))
+                    .w_full()
+                    .into_any()
+                },
+                cx,
+            );
+        };
+
+        draw(cx);
+        assert!(state.is_following_tail());
+        state.pause_following_tail();
+        jump.set(true);
+        for _ in 0..2 {
+            draw(cx);
+            assert_eq!(state.logical_scroll_top(), list_offset(0, 40.));
+            assert!(!state.is_following_tail());
+        }
     }
 
     #[gpui::test]
