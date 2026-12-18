@@ -8,16 +8,22 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Settings > AI > Appearance lets you choose and preview a pi theme independently of the editor,
+  switch automatically between Zepi Light and Dark, and edit the active theme JSON in Zepi.
 - Double-click a word while editing an XLSX cell to select it. The first double-click on the
   cell still enters edit mode without selecting text.
 
 ### Changed
 
+- Pi theme colors now apply to the composer, thinking levels, tool status cards, text diffs,
+  and more Markdown elements. Zepi Dark uses a neutral gray focus border for the composer.
+- The agent now knows where to change the chat theme and edit its JSON file.
 - On Windows, the agent now gets instructions for installing the optional browse integration,
   pairing another browser, and running the CLI through the bundled Bun instead of opening `cli.mjs` directly.
 
 ### Fixed
 
+- Zepi preserves local edits to bundled pi themes on startup and updates unmodified copies.
 - Jumping to a chat bookmark or minimap mark from the bottom of a pi chat now scrolls to the
   target instead of snapping back to the tail.
 - Scrolling long pi responses with hundreds of collapsed activity steps no longer re-summarizes

@@ -6,6 +6,7 @@ export function accessPolicy(): Extension {
     path, resolvedPath: path, sourceInfo: { path, source: "inline", scope: "user", origin: "top-level" },
     handlers: new Map([["before_agent_start", [async (raw: unknown) => {
       const event = raw as BeforeAgentStartEvent;
+      event.systemPromptOptions.appendSystemPrompt += "\nZepi chat and the composer use the pi theme, separate from the Zed editor theme. In Settings > AI > Appearance, choose Color theme or use Edit Theme JSON to open the active theme in Zepi (the current light or dark variant in Automatic mode). Use Open Themes Folder and Refresh to add themes.";
       if (process.platform === "win32") {
         event.systemPromptOptions.appendSystemPrompt += '\nZepi browse is optional. Prefer browse MCP tools when available. In Settings > Browser, use Install browse if absent or Generate pairing code to connect another Chromium browser via the browse extension (Options > Pair with a code). If CLI is needed, verify both files in the configured browse folder shown there, then use PowerShell: & "$dir\\bun.exe" "$dir\\cli.mjs" status. Never launch cli.mjs directly.';
       }

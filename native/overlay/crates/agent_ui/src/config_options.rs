@@ -723,9 +723,16 @@ impl Render for ConfigOptionSelector {
                 });
 
                 if self.is_response_control {
+                    let level_color = if self.agent_server.agent_id().as_ref() == "zepi-pi" {
+                        crate::zepi_theme::palette(cx)
+                            .and_then(|p| p.thinking_levels.get(select.current_value.0.as_ref()).copied())
+                            .map(Color::Custom)
+                    } else {
+                        None
+                    };
                     return PickerPopoverMenu::new(
                         picker,
-                        thinking_effort_trigger(id, label, menu_open, true).aria_label(aria_label),
+                        thinking_effort_trigger(id, label, menu_open, true, level_color).aria_label(aria_label),
                         tooltip,
                         gpui::Anchor::BottomLeft,
                         cx,

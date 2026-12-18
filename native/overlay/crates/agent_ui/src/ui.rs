@@ -55,13 +55,14 @@ pub(crate) fn thinking_effort_trigger(
     label: impl Into<SharedString>,
     menu_open: bool,
     standalone: bool,
+    level_color: Option<Color>,
 ) -> ButtonLike {
     let (label_color, icon) = if menu_open {
         (Color::Accent, IconName::ChevronUp)
     } else {
         (Color::Muted, IconName::ChevronDown)
     };
-    let label = Label::new(label).size(LabelSize::Small).color(label_color);
+    let label = Label::new(label).size(LabelSize::Small).color(level_color.unwrap_or(label_color));
     let chevron = Icon::new(icon).size(IconSize::XSmall).color(Color::Muted);
     let trigger = if standalone {
         ButtonLike::new(id).child(
@@ -70,7 +71,7 @@ pub(crate) fn thinking_effort_trigger(
                 .child(
                     Icon::new(IconName::ThinkingMode)
                         .size(IconSize::Small)
-                        .color(Color::Accent),
+                        .color(level_color.unwrap_or(Color::Accent)),
                 )
                 .child(label)
                 .child(chevron),

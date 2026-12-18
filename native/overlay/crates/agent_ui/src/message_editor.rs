@@ -2496,7 +2496,9 @@ impl Render for MessageEditor {
                 let settings = ThemeSettings::get_global(cx);
 
                 let text_style = TextStyle {
-                    color: cx.theme().colors().text,
+                    color: crate::zepi_theme::palette(cx).and_then(|p| {
+                        if self.editor.read(cx).read_only(cx) { p.user_message_text.or(p.text) } else { p.text }
+                    }).unwrap_or(cx.theme().colors().text),
                     font_family: if std::env::var_os("ZEPI_ROOT").is_some() {
                         settings.agent_ui_font_family().clone()
                     } else {

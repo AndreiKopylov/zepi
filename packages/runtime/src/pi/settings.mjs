@@ -1,6 +1,6 @@
 import {piDirectory, runtimeRoot as root} from '../paths.mjs';
 import {ModelRuntime, SettingsManager, readStoredCredential, FileSettingsStorage, AuthStorage, ReadOnlyAuthStorage, ModelConfig, getSupportedThinkingLevels, resolveModelScopeFromModels, piManifest} from './embed.mjs';
-import { readFile, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "node:fs/promises";
+import { readFile, readdir, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { installBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
@@ -69,6 +69,18 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
     return { backend: "browse", browseCli: config.browseCli ?? "", browseDir: config.browseDir ?? defaultBrowseDirectory(directory), browseTools: config.browseTools === "plain" ? "plain" : "execute" };
   }
 
+  async function themeNames() {
+    try {
+      const entries = await readdir(join(directory, "themes"), { withFileTypes: true });
+      const names = entries.filter(entry => entry.isFile() && entry.name.endsWith(".json") && entry.name.length > 5)
+        .map(entry => entry.name.slice(0, -5)).sort();
+      if (names.includes("zepi-light") && names.includes("zepi-dark")) names.unshift("zepi-light/zepi-dark");
+      return names;
+    } catch {
+      return [];
+    }
+  }
+
   async function status(refreshModels = false) {
     const manager = settings();
     if (manager.drainErrors().length) throw new PiConfigError("Unable to read pi settings.json. Fix the configuration and try again.");
@@ -120,6 +132,8 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       defaultModel: manager.getDefaultModel() ?? "",
       defaultThinkingLevel: manager.getDefaultThinkingLevel() ?? "off",
       enabledModels: patterns,
+      theme: manager.getGlobalSettings().theme ?? null,
+      themes: await themeNames(),
       defaultTools: (await readJson(join(directory, "settings.json"))).defaultTools ?? null,
       defaultToolsEffective: (() => { try { return manager.getDefaultTools() ?? null; } catch { return null; } })(),
       httpProxy: httpProxyStatus(manager.getGlobalSettings()),
@@ -132,12 +146,30 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
     const operation = request?.operation ?? "status";
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const currentStatus = ["status", "check-update", "import"].includes(operation) ? null : await status();
+    if (operation === "theme-status") return currentStatus;
     if (operation === 'http-proxy') {
       new FileSettingsStorage(directory, directory).withLock('global', current => {
         try { return JSON.stringify(mergeHttpProxy(current ? JSON.parse(current) : {}, request.proxy, request.expected), null, 2) + '\n'; }
         catch (error) { throw new PiConfigError(error instanceof PiHttpSettingsError ? error.message : 'Unable to read global HTTP proxy settings. Repair settings.json before saving.'); }
       });
       await chmod(join(directory, 'settings.json'), 0o600);
+    } else if (operation === "theme") {
+      if (!currentStatus.themes.includes(request.theme)) throw new PiConfigError("Theme not found. Refresh the theme list.");
+      for (const name of request.theme.split("/")) {
+        const theme = await readJson(join(directory, "themes", name + ".json"));
+        if (!theme.colors || typeof theme.colors !== "object" || Array.isArray(theme.colors)) {
+          throw new PiConfigError("Invalid pi theme. Check the theme file before selecting it.");
+        }
+      }
+      new FileSettingsStorage(directory, directory).withLock("global", current => {
+        const value = current ? JSON.parse(current) : {};
+        if ((value.theme ?? null) !== (request.expected ?? null)) {
+          throw new PiConfigError("Theme changed while this page was open. Refresh the theme list.");
+        }
+        value.theme = request.theme;
+        return JSON.stringify(value, null, 2) + "\n";
+      });
+      await chmod(join(directory, "settings.json"), 0o600);
     } else if (operation === "tool-defaults") {
       const selected = request.tools;
       if (selected !== null && (!Array.isArray(selected) || selected.length > 256
