@@ -171,6 +171,7 @@ impl MentionSet {
         cx: &mut Context<Self>,
     ) -> Task<Result<Mention>> {
         match mention_uri {
+            MentionUri::GitCommit { .. } => Task::ready(Ok(Mention::Link)),
             MentionUri::Fetch { url } => self.confirm_mention_for_fetch(url, http_client, cx),
             MentionUri::Directory { .. } => Task::ready(Ok(Mention::Link)),
             MentionUri::Thread { id, .. } => self.confirm_mention_for_thread(id, cx),
@@ -335,6 +336,7 @@ impl MentionSet {
         };
 
         let task = match mention_uri.clone() {
+            MentionUri::GitCommit { .. } => Task::ready(Ok(Mention::Link)),
             MentionUri::Fetch { url } => {
                 self.confirm_mention_for_fetch(url, workspace.read(cx).client().http_client(), cx)
             }
@@ -1537,7 +1539,7 @@ impl Render for LoadingContext {
             Some(location) => format!("{} · {location}", self.label).into(),
             None => self.label.clone(),
         };
-        MentionCrease::new(id, self.icon.clone(), label)
+        let crease = MentionCrease::new(id, self.icon.clone(), label)
             .mention_uri(self.mention_uri.clone())
             .workspace(self.workspace.clone())
             .is_toggled(is_in_text_selection)
@@ -1567,7 +1569,9 @@ impl Render for LoadingContext {
                     })
                     .into()
                 })
-            })
+            });
+
+        crease.into_any_element()
     }
 }
 

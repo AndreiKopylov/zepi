@@ -8,6 +8,8 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Drag a commit from Git history or from an open commit diff tab into the composer to attach it
+  like a file mention. The agent receives the full SHA, subject and repository path, not the diff.
 - Settings > AI > Appearance lets you choose and preview a pi theme independently of the editor,
   switch automatically between Zepi Light and Dark, and edit the active theme JSON in Zepi.
 - Double-click a word while editing an XLSX cell to select it. The first double-click on the
