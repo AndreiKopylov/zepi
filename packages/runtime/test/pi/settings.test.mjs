@@ -36,6 +36,26 @@ test("defaults roundtrip uses pi model validation and preserves unrelated settin
   assert.equal(await readFile(join(f.target,"settings.json"),"utf8"),before);
 });
 
+test("theme picker saves installed themes without overwriting concurrent edits", async t => {
+  const f = await fixture(t);
+  const dir = join(f.target, "themes");
+  await mkdir(dir);
+  for (const name of ["zepi-dark", "zepi-light", "custom"]) {
+    await f.put(dir, name + ".json", {name, colors: {text: "#abcdef"}});
+  }
+  await f.put(dir, "notes.txt", {});
+  const auto = "zepi-light/zepi-dark";
+  assert.deepEqual((await f.bridge.status()).themes, [auto, "custom", "zepi-dark", "zepi-light"]);
+  const select = (theme, expected = null) => f.bridge.execute({operation: "theme", theme, expected});
+  assert.equal((await select("custom")).theme, "custom");
+  await assert.rejects(select("../settings", "custom"), /not found/);
+  await assert.rejects(select(auto), /changed while/);
+  assert.equal((await select(auto, "custom")).theme, auto);
+  const saved = await f.get(f.target, "settings.json");
+  assert.equal(saved.theme, auto);
+  assert.deepEqual(saved.customSetting, {retain: true});
+});
+
 test('tool defaults preserve modifiers, explicit empty lists and concurrent edits', async t => {
   const f = await fixture(t);
   assert.equal((await f.bridge.status()).defaultTools, null);

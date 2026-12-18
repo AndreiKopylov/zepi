@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc};
+use std::{cmp::Reverse, rc::Rc, sync::Arc};
 
 use acp_thread::AgentSessionConfigOptions;
 use agent_client_protocol::v2::schema as acp;
@@ -6,7 +6,7 @@ use agent_servers::AgentServer;
 
 use collections::HashSet;
 use fs::Fs;
-use fuzzy_nucleo::StringMatchCandidate;
+use fuzzy_nucleo::{Case, StringMatchCandidate, StringMatchOptions};
 use gpui::{
     App, BackgroundExecutor, Context, DismissEvent, Entity, Focusable as _, Subscription, Task,
     Window, prelude::*,
@@ -19,12 +19,12 @@ use ui::{
     ContextMenu, ContextMenuEntry, ElevationIndex, IconButton, KeyBinding, LabelLike, ListItem,
     ListItemSpacing, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
+use ordered_float::OrderedFloat;
 use unicode_segmentation::UnicodeSegmentation;
 use util::ResultExt as _;
 use workspace::Workspace;
 use zed_actions::agent::ToggleModelSelector;
 
-use crate::model_search;
 use crate::ui::{
     description_tooltip, documentation_aside_side, fast_mode_button, thinking_effort_trigger,
 };
@@ -723,9 +723,16 @@ impl Render for ConfigOptionSelector {
                 });
 
                 if self.is_response_control {
+                    let level_color = if self.agent_server.agent_id().as_ref() == "zepi-pi" {
+                        crate::zepi_theme::palette(cx)
+                            .and_then(|p| p.thinking_levels.get(select.current_value.0.as_ref()).copied())
+                            .map(Color::Custom)
+                    } else {
+                        None
+                    };
                     return PickerPopoverMenu::new(
                         picker,
-                        thinking_effort_trigger(id, label, menu_open, true).aria_label(aria_label),
+                        thinking_effort_trigger(id, label, menu_open, true, level_color).aria_label(aria_label),
                         tooltip,
                         gpui::Anchor::BottomLeft,
                         cx,
@@ -1454,22 +1461,60 @@ async fn fuzzy_search_options(
     query: &str,
     executor: BackgroundExecutor,
 ) -> Vec<ConfigOptionValue> {
-    model_search::search(options, query, executor, |index, option| {
-        (
-            StringMatchCandidate::new(index, option.name.clone()),
-            StringMatchCandidate::new(
-                index,
-                format!(
-                    "{} {} {} {}",
-                    option.name,
+    let query = query.to_owned();
+    executor
+        .clone()
+        .spawn(async move {
+            // A single token must fit inside one metadata field; otherwise scattered
+            // letters across "Flash srvdev gateway" match almost every model.
+            let multi_word = query.split_whitespace().count() > 1;
+            let mut names = Vec::with_capacity(options.len());
+            let mut metadata = Vec::new();
+            for (index, option) in options.iter().enumerate() {
+                names.push(StringMatchCandidate::new(index, option.name.clone()));
+                let fields = [
                     option.group.as_deref().unwrap_or_default(),
                     option.description.as_deref().unwrap_or_default(),
-                    option.value.0,
-                ),
-            ),
-        )
-    })
-    .await
+                    option.value.0.as_ref(),
+                ];
+                if multi_word {
+                    metadata.push(StringMatchCandidate::new(
+                        index,
+                        format!("{} {} {} {}", option.name, fields[0], fields[1], fields[2]),
+                    ));
+                } else {
+                    for field in fields {
+                        if !field.is_empty() {
+                            metadata.push(StringMatchCandidate::new(index, field.to_string()));
+                        }
+                    }
+                }
+            }
+
+            let match_options = StringMatchOptions {
+                case: Case::Ignore,
+                ..Default::default()
+            };
+            let (mut name_matches, mut metadata_matches) = futures::join!(
+                fuzzy_nucleo::match_strings_async(&names, &query, match_options, executor.clone()),
+                fuzzy_nucleo::match_strings_async(&metadata, &query, match_options, executor),
+            );
+            let sorting_key = |matched: &fuzzy_nucleo::StringMatch| {
+                (Reverse(OrderedFloat(matched.score)), matched.candidate_id)
+            };
+            name_matches.sort_unstable_by_key(sorting_key);
+            metadata_matches.sort_unstable_by_key(sorting_key);
+
+            let mut seen: HashSet<_> = name_matches.iter().map(|m| m.candidate_id).collect();
+            let mut order: Vec<_> = name_matches.iter().map(|m| m.candidate_id).collect();
+            for matched in metadata_matches {
+                if seen.insert(matched.candidate_id) {
+                    order.push(matched.candidate_id);
+                }
+            }
+            order.into_iter().map(|index| options[index].clone()).collect()
+        })
+        .await
 }
 
 fn is_pi_model_option(agent_server: &dyn AgentServer, config_id: &acp::SessionConfigId) -> bool {
@@ -1828,6 +1873,45 @@ mod tests {
                 "query {query:?} should match the GPT model",
             );
         }
+    }
+
+    #[gpui::test]
+    async fn config_option_search_single_token_does_not_span_metadata_fields(
+        executor: BackgroundExecutor,
+    ) {
+        let options = vec![
+            ConfigOptionValue {
+                value: acp::SessionConfigValueId::new("glm-5.3-flash"),
+                name: "GLM 5.3 Flash".to_string(),
+                description: Some("srvdev gateway · Vision".to_string()),
+                group: Some("srvdev gateway".to_string()),
+            },
+            ConfigOptionValue {
+                value: acp::SessionConfigValueId::new("gpt-6.3-astra"),
+                name: "GPT-6.3 Astra".to_string(),
+                description: Some("OpenAI · Vision".to_string()),
+                group: Some("OpenAI".to_string()),
+            },
+            ConfigOptionValue {
+                value: acp::SessionConfigValueId::new("amazon-ergo"),
+                name: "Amazon Ergo".to_string(),
+                description: Some("srvdev gateway · Text only".to_string()),
+                group: Some("srvdev gateway".to_string()),
+            },
+        ];
+
+        assert_eq!(
+            option_names(fuzzy_search_options(options.clone(), "astr", executor.clone()).await),
+            ["GPT-6.3 Astra"],
+        );
+        assert_eq!(
+            option_names(fuzzy_search_options(options.clone(), "text", executor.clone()).await),
+            ["Amazon Ergo"],
+        );
+        assert_eq!(
+            option_names(fuzzy_search_options(options, "srvdev vision", executor).await),
+            ["GLM 5.3 Flash"],
+        );
     }
 
     #[gpui::test]

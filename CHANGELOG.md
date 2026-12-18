@@ -4,6 +4,39 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.19] - 2026-12-18
+
+### Added
+
+- Drag a commit from Git history or from an open commit diff tab into the composer to attach it
+  like a file mention. The agent receives the full SHA, subject and repository path, not the diff.
+- Settings > AI > Appearance lets you choose and preview a pi theme independently of the editor,
+  switch automatically between Zepi Light and Dark, and edit the active theme JSON in Zepi.
+- Double-click a word while editing an XLSX cell to select it. The first double-click on the
+  cell still enters edit mode without selecting text.
+
+### Changed
+
+- Pi theme colors now apply to the composer, thinking levels, tool status cards, text diffs,
+  and more Markdown elements. Zepi Dark uses a neutral gray focus border for the composer.
+- The agent now knows where to change the chat theme and edit its JSON file.
+- On Windows, the agent now gets instructions for installing the optional browse integration,
+  pairing another browser, and running the CLI through the bundled Bun instead of opening `cli.mjs` directly.
+
+### Fixed
+
+- Zepi preserves local edits to bundled pi themes on startup and updates unmodified copies.
+- Jumping to a chat bookmark or minimap mark from the bottom of a pi chat now scrolls to the
+  target instead of snapping back to the tail.
+- Scrolling long pi responses with hundreds of collapsed activity steps no longer re-summarizes
+  the whole turn for every rendered row.
+- Model picker search no longer returns unrelated models for short queries: a single search
+  token must match within one metadata field instead of scattered letters across fields.
+- Voice input update check works when the GitHub API is rate-limited on a shared IP by resolving
+  the latest release through the public redirect, and reports the rate limit honestly otherwise.
+- Voice input settings show the update status in the same place and color as Browser use, with
+  an idle hint instead of an empty gap.
+
 ## [0.0.18] - 2026-12-17
 
 ### Fixed

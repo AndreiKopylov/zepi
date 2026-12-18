@@ -312,6 +312,12 @@ impl Render for StashMessageModal {
     }
 }
 
+pub struct DraggedCommit {
+    pub sha: SharedString,
+    pub subject: SharedString,
+    pub repository: Arc<Path>,
+}
+
 struct DraggedGitEntryView {
     icon: Option<SharedString>,
     filename: SharedString,
@@ -8418,6 +8424,7 @@ impl GitPanel {
         let active_repository = self.active_repository.as_ref()?;
         let workspace = self.workspace.clone();
         let repo_weak = active_repository.downgrade();
+        let repository = active_repository.read(cx).work_directory_abs_path.clone();
         let item_count = entries.len();
         let commit_history_scroll_handle = self.commit_history_scroll_handle.clone();
         let remote = self.git_remote(cx);
@@ -8534,6 +8541,21 @@ impl GitPanel {
 
                                     v_flex()
                                         .id(("commit-history-item", index))
+                                        .when(data.is_some(), |row| {
+                                            let commit = DraggedCommit {
+                                                sha: sha_shared.clone(),
+                                                subject: subject.clone(),
+                                                repository: repository.clone(),
+                                            };
+                                            row.on_drag(commit, |commit, click_offset, _, cx| {
+                                                cx.new(|_| DraggedGitEntryView {
+                                                    icon: Some(IconName::GitCommit.path().into()),
+                                                    filename: commit.sha[..7].to_string().into(),
+                                                    entry_count: 1,
+                                                    click_offset,
+                                                })
+                                            })
+                                        })
                                         .cursor_pointer()
                                         .w_full()
                                         .py_1()

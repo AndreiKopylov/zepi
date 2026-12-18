@@ -64,6 +64,11 @@ pub enum MentionUri {
     TerminalSelection {
         line_count: u32,
     },
+    GitCommit {
+        sha: String,
+        subject: String,
+        repository: String,
+    },
     GitDiff {
         base_ref: String,
     },
@@ -233,6 +238,17 @@ impl MentionUri {
                         .parse::<u32>()
                         .unwrap_or(0);
                     Ok(Self::TerminalSelection { line_count })
+                } else if path == "/agent/git-commit" {
+                    validate_query_params(&url, &["sha", "subject", "repository"])?;
+                    let sha = query_param(&url, "sha").context("Missing commit SHA")?;
+                    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        bail!("Invalid commit SHA");
+                    }
+                    Ok(Self::GitCommit {
+                        sha,
+                        subject: query_param(&url, "subject").context("Missing commit subject")?,
+                        repository: query_param(&url, "repository").context("Missing repository")?,
+                    })
                 } else if path.starts_with("/agent/git-diff") {
                     let base_ref =
                         single_query_param(&url, "base")?.unwrap_or_else(|| "main".to_string());
@@ -328,6 +344,7 @@ impl MentionUri {
             | MentionUri::Diagnostics { .. }
             | MentionUri::Fetch { .. }
             | MentionUri::TerminalSelection { .. }
+            | MentionUri::GitCommit { .. }
             | MentionUri::GitDiff { .. }
             | MentionUri::MergeConflict { .. } => None,
         }
@@ -351,6 +368,11 @@ impl MentionUri {
                 } else {
                     format!("Terminal ({} lines)", line_count)
                 }
+            }
+            MentionUri::GitCommit { sha, subject, .. } => {
+                let short = sha.get(..7).unwrap_or(sha);
+                let title = util::truncate_and_trailoff(subject, 36).replace(['[', ']', '\r', '\n'], " ");
+                format!("{short} · {title}")
             }
             MentionUri::GitDiff { base_ref } => format!("Branch Diff ({})", base_ref),
             MentionUri::MergeConflict { file_path } => {
@@ -398,6 +420,9 @@ impl MentionUri {
 
     pub fn tooltip_text(&self) -> Option<SharedString> {
         match self {
+            MentionUri::GitCommit { sha, subject, repository } => {
+                Some(format!("{subject}\n{sha}\n{repository}").into())
+            }
             MentionUri::File { abs_path } | MentionUri::Directory { abs_path } => {
                 Some(abs_path.to_string_lossy().into_owned().into())
             }
@@ -449,6 +474,7 @@ impl MentionUri {
             MentionUri::TerminalSelection { .. } => IconName::Terminal.path().into(),
             MentionUri::Selection { .. } => IconName::Reader.path().into(),
             MentionUri::Fetch { .. } => IconName::ToolWeb.path().into(),
+            MentionUri::GitCommit { .. } => IconName::GitCommit.path().into(),
             MentionUri::GitDiff { .. } => IconName::GitBranch.path().into(),
             MentionUri::MergeConflict { .. } => IconName::GitMergeConflict.path().into(),
             MentionUri::Skill { .. } => IconName::Sparkle.path().into(),
@@ -558,6 +584,14 @@ impl MentionUri {
                 let mut url = Url::parse("zed:///agent/terminal-selection").unwrap();
                 url.query_pairs_mut()
                     .append_pair("lines", &line_count.to_string());
+                url
+            }
+            MentionUri::GitCommit { sha, subject, repository } => {
+                let mut url = Url::parse("zed:///agent/git-commit").unwrap();
+                url.query_pairs_mut()
+                    .append_pair("sha", sha)
+                    .append_pair("subject", subject)
+                    .append_pair("repository", repository);
                 url
             }
             MentionUri::GitDiff { base_ref } => {
@@ -867,6 +901,19 @@ mod tests {
     use util::{path, uri};
 
     use super::*;
+
+    #[test]
+    fn git_commit_mention_round_trip() {
+        let commit = MentionUri::GitCommit {
+            sha: "8fca3620".repeat(5),
+            subject: "[STAFF] Исправить #1 & #2 (50%)".into(),
+            repository: r"C:\Мой проект\a+b".into(),
+        };
+        let uri = commit.to_uri();
+        assert_eq!(MentionUri::parse(uri.as_str(), PathStyle::Windows).unwrap(), commit);
+        let invalid = uri.as_str().replace(&"8fca3620".repeat(5), "HEAD");
+        assert!(MentionUri::parse(&invalid, PathStyle::Windows).is_err());
+    }
 
     #[test]
     fn thread_mention_preserves_legacy_id_serialization() {

@@ -1822,14 +1822,25 @@ impl MessageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.insert_context_crease(
+            MentionUri::Skill {
+                name: skill.name.to_string(),
+                source: skill.source.to_string(),
+                skill_file_path: skill.skill_file_path.clone(),
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn insert_context_crease(
+        &mut self,
+        mention_uri: MentionUri,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
-        };
-
-        let mention_uri = MentionUri::Skill {
-            name: skill.name.to_string(),
-            source: skill.source.to_string(),
-            skill_file_path: skill.skill_file_path.clone(),
         };
 
         let link_text = mention_uri.as_link().to_string();
@@ -2496,7 +2507,9 @@ impl Render for MessageEditor {
                 let settings = ThemeSettings::get_global(cx);
 
                 let text_style = TextStyle {
-                    color: cx.theme().colors().text,
+                    color: crate::zepi_theme::palette(cx).and_then(|p| {
+                        if self.editor.read(cx).read_only(cx) { p.user_message_text.or(p.text) } else { p.text }
+                    }).unwrap_or(cx.theme().colors().text),
                     font_family: if std::env::var_os("ZEPI_ROOT").is_some() {
                         settings.agent_ui_font_family().clone()
                     } else {
@@ -2636,6 +2649,17 @@ fn mention_to_content_block(
     supports_embedded_context: bool,
     tracked_buffers: &mut Vec<Entity<Buffer>>,
 ) -> acp_v2::ContentBlock {
+    if let MentionUri::GitCommit { sha, subject, repository } = uri {
+        let content = format!("Git commit {sha}\nRepository: {repository}\nSubject: {subject}");
+        if !supports_embedded_context {
+            return content.into();
+        }
+        return acp_v2::ContentBlock::Resource(acp_v2::EmbeddedResource::new(
+            acp_v2::EmbeddedResourceResource::TextResourceContents(
+                acp_v2::TextResourceContents::new(content, uri.to_uri().to_string()),
+            ),
+        ));
+    }
     match mention {
         Some(Mention::Text {
             content,
@@ -3027,6 +3051,28 @@ mod tests {
             &agent_id,
         )
         .expect("file paths containing slashes should not trigger validation");
+    }
+
+    #[test]
+    fn commit_attachment_preserves_metadata_without_a_diff() {
+        let sha = "01234567".repeat(5);
+        let commit = MentionUri::GitCommit {
+            sha: sha.clone(),
+            subject: "Правки [API]".into(),
+            repository: "D:/My Project".into(),
+        };
+        let block = super::mention_to_content_block(&commit, None, true, &mut Vec::new());
+        let acp_v2::ContentBlock::Resource(acp_v2::EmbeddedResource {
+            resource: acp_v2::EmbeddedResourceResource::TextResourceContents(resource),
+            ..
+        }) = block else {
+            panic!("expected embedded commit");
+        };
+        assert_eq!(resource.uri, commit.to_uri().to_string());
+        assert_eq!(
+            resource.text,
+            format!("Git commit {sha}\nRepository: D:/My Project\nSubject: Правки [API]")
+        );
     }
 
     #[test]

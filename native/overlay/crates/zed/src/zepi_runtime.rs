@@ -5,7 +5,7 @@ use std::{env, path::{Path, PathBuf}};
 /// Called from main before the application starts threads or resolves resources.
 /// A bundle carries code/resources only; all mutable state lives in user storage.
 /// Product version shown in the About window and by the installer.
-pub const PRODUCT_VERSION: &str = "0.0.18";
+pub const PRODUCT_VERSION: &str = "0.0.19";
 
 // Assign this process to a job with KILL_ON_JOB_CLOSE so the OS terminates
 // leftover children (language servers, agents, terminals) on any exit path.
@@ -351,23 +351,39 @@ fn sync_skills(root: &Path, pi: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies bundled pi themes into the user's themes dir; refreshes seeded files when
-/// they change and never touches user-created ones.
+/// Update bundled themes only while the profile still matches the last installed copy.
 fn sync_themes(root: &Path, pi: &Path) -> Result<()> {
     let source = root.join("native/pi-defaults/themes");
     if !source.is_dir() {
         return Ok(());
     }
     let target = pi.join("themes");
+    let defaults = pi.join(".zepi-theme-defaults");
     std::fs::create_dir_all(&target)?;
+    std::fs::create_dir_all(&defaults)?;
     for entry in std::fs::read_dir(&source)? {
         let from = entry?.path();
         if !from.extension().is_some_and(|ext| ext == "json") {
             continue;
         }
-        let to = target.join(from.file_name().expect("file has a name"));
-        if std::fs::read(&from).ok() != std::fs::read(&to).ok() {
-            write_config_atomic(&to, &std::fs::read(&from)?)?;
+        let name = from.file_name().expect("file has a name");
+        let to = target.join(name);
+        let baseline = defaults.join(name);
+        let bundled = std::fs::read(&from)?;
+        let previous = std::fs::read(&baseline).ok();
+        if to.try_exists()? {
+            let current = std::fs::read(&to)?;
+            if current != bundled && previous.as_ref() != Some(&current) {
+                continue;
+            }
+            if current != bundled {
+                write_config_atomic(&to, &bundled)?;
+            }
+        } else {
+            write_config_atomic(&to, &bundled)?;
+        }
+        if previous.as_ref() != Some(&bundled) {
+            write_config_atomic(&baseline, &bundled)?;
         }
     }
     Ok(())
@@ -472,6 +488,27 @@ mod tests {
         assert!(payload.join("node").is_dir());
         assert!(payload.join("browsers").is_dir());
         assert!(root.join(".pi/agent").is_dir(), "legacy pi state must stay in place");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn theme_updates_preserve_local_edits() {
+        let root = std::env::temp_dir().join(format!("zepi-themes-{}", std::process::id()));
+        let pi = root.join("pi");
+        let source = root.join("native/pi-defaults/themes");
+        let file = source.join("zepi-dark.json");
+        let local = pi.join("themes/zepi-dark.json");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&source).unwrap();
+        for version in ["v1", "v2"] {
+            std::fs::write(&file, version).unwrap();
+            sync_themes(&root, &pi).unwrap();
+            assert_eq!(std::fs::read_to_string(&local).unwrap(), version);
+        }
+        std::fs::write(&local, "edited").unwrap();
+        std::fs::write(&file, "v3").unwrap();
+        sync_themes(&root, &pi).unwrap();
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "edited");
         let _ = std::fs::remove_dir_all(&root);
     }
 
