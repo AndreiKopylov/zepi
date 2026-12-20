@@ -4,6 +4,13 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Jumping to a chat bookmark now places the highlighted text near the top of the chat
+  instead of sometimes leaving it at the bottom, including in Markdown tables.
+
 ## [0.0.19] - 2026-12-18
 
 ### Added
