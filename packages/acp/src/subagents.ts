@@ -7,7 +7,26 @@ import { Type } from "typebox";
 import { RequestError, type AgentContext, type McpServer, type SessionUpdate, type SessionConfigOption, type ContentBlock } from "@agentclientprotocol/sdk";
 import { defineTool, type AgentSession, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { runAcp } from "../adapter/src/lib.js";
-import { discoverAgentRoles, type AgentRole } from "./agent-roles.ts";
+import { inheritedAgentTools } from "./agent-tools.ts";
+import { delegationConfig, discoverAgentRoles, type AgentRole } from "../../runtime/src/pi/agent-roles.mjs";
+
+export async function delegationPrompt(dir: string) {
+  const config = await delegationConfig(dir);
+  if (config.strategy === "off") return "";
+  const roles = (await discoverAgentRoles(dir)).roles.filter(r => r.enabled !== false);
+  if (!roles.length) return "";
+  const strategy = {
+    manual: "Only delegate when the user explicitly asks for subagents. Otherwise work directly.",
+    auto: "For substantial tasks, delegate independent investigations in parallel when this saves time or context. Consider independent review of risky changes. Handle simple tasks directly.",
+    proactive: "For nontrivial tasks proactively delegate independent investigations in parallel, split disjoint implementation work and request independent review or verification when useful. Handle trivial tasks directly.",
+  }[config.strategy];
+  return [
+    strategy, "Respect user constraints and approvals. Do not duplicate delegated work or assign overlapping edits. Check results before integrating them.",
+    "The roles below are already resolved from the current configuration. When delegating, use the subagent tool directly. Do not search for agent directories or read role configuration files unless the user explicitly asks to inspect or modify them.",
+    "Available subagent roles (always specify agent):",
+    ...roles.map(r => "- " + r.name + ": " + JSON.stringify(r.description) + " [" + r.tools.join(", ") + "]"),
+  ].join("\n");
+}
 
 export const SUBAGENT_RECORD = "zepi.subagent.v1";
 export const SUBAGENT_EVENT = "zepi.agents.event.v1";
@@ -23,13 +42,13 @@ interface Host {
 }
 interface Relation {
   parentSessionId: string; childSessionId: string; toolCallId: string; title: string; runId: string;
-  rootSessionId?: string; groupId?: string; depth?: number; role?: AgentRole; attempt?: number;
+  rootSessionId?: string; groupId?: string; depth?: number; inheritedTools?: string[]; role?: AgentRole; attempt?: number;
 }
 interface Session { pi: AgentSession; host?: Host }
 type State = "Queued" | "Running" | "Stopping" | "Completed" | "Failed" | "Cancelled" | "Blocked";
 interface Job {title?: string; task: string; agent?: string}
 interface Row {job: Job; role: AgentRole; id: string; state: State; output?: string; relation?: Relation; started?: number; duration?: number; model?: string; tokens?: number; cost?: number; inputs?: string[]}
-const roleName = () => Type.Optional(Type.String({description: "Existing global role name: scout, worker, reviewer, verifier, or a configured /agents role. Use title for the instance name."}));
+const roleName = () => Type.Optional(Type.String({description: "Enabled global role name from the available subagent roles. Use title for the instance name."}));
 const instanceTitle = () => Type.Optional(Type.String({minLength: 1, maxLength: 120, description: "Display name of this instance, such as Alpha. This does not create a role."}));
 const describeInput = (content: ContentBlock[]) => content.map(block => block.type === "text" ? block.text
   : block.type === "image" ? "[Image attachment]" : block.type === "resource_link" ? `[Resource: ${block.uri}]` : "[Attached resource]").join("\n");
@@ -111,7 +130,7 @@ export function createSubagents(agentDir: string, sessionDir: string) {
     tool(parentId: string, client: AgentContext) {
       return defineTool({
         name: "subagent", label: "Delegate to agents",
-        description: "Delegate to independent pi agents. Use title/task/agent for one agent, tasks for parallel agents (up to 4 simultaneously), or chain for sequential agents. In chain tasks, {previous} is replaced with the preceding result. Default role is scout (read only); worker can edit native buffers and delegate; reviewer reads; verifier uses browser. Use /agents to manage global roles. Children inherit model/thinking unless their role specifies them. Every child appears in the workbench with its own permissions, edits, results and stop control. Failures block dependent steps; independent parallel tasks continue. Context is independent; include all required instructions. Nesting is bounded to 3 levels and 16 active children per main task.",
+        description: "Delegate to independent pi agents. Use title/task/agent for one agent, tasks for parallel work, or chain for sequential work. {previous} in a chain receives the preceding result. Include all required context. Children inherit model and thinking unless overridden. Failures block dependent steps; independent tasks continue. Use /agents to manage roles.",
         parameters: Type.Object({title: instanceTitle(), task: Type.Optional(Type.String({minLength: 1})), agent: roleName(),
           tasks: Type.Optional(Type.Array(jobSchema, {minItems: 1, maxItems: 8})), chain: Type.Optional(Type.Array(jobSchema, {minItems: 1, maxItems: 8}))}),
         async execute(toolCallId, args, signal) {
@@ -120,17 +139,19 @@ export function createSubagents(agentDir: string, sessionDir: string) {
           if (!parent?.host) throw new Error("Parent session is not ready.");
           const modes = [!!args.task, !!args.tasks, !!args.chain].filter(Boolean).length;
           if (modes !== 1) throw new Error("Choose exactly one delegation form: task, tasks, or chain.");
-          const ancestry = relations.get(parentId), depth = (ancestry?.depth ?? 0) + 1;
-          if (depth > 3) throw new Error("Maximum delegation depth reached. Complete this work in the current agent.");
-          const rootId = ancestry?.rootSessionId ?? parentId;
+          if (relations.has(parentId)) throw new Error("Subagents cannot delegate further.");
+          const config = await delegationConfig(agentDir);
+          if (config.strategy === "off") throw new Error("Subagents are disabled.");
+          const rootId = parentId;
           const catalogue = await discoverAgentRoles(agentDir);
+          catalogue.roles = catalogue.roles.filter(role => role.enabled !== false);
           const jobs: Job[] = args.tasks ?? args.chain ?? [{title: args.title, task: args.task!, agent: args.agent}];
           const single = !args.tasks && !args.chain, mode = args.chain ? "Chain" : "Parallel";
           const groupId = randomUUID();
           const rows: Row[] = jobs.map((job, i) => {
             const role = catalogue.roles.find(role => role.name === (job.agent ?? "scout"));
-            if (!role) throw new Error(`Unknown global agent: ${job.agent}. Available: ${catalogue.roles.map(r => r.name).join(", ")}. ${catalogue.errors.join("; ")}`);
-            return {job, role, id: single ? toolCallId : `${toolCallId}/${i + 1}`, state: "Queued"};
+            if (!role) throw new Error(`Unknown global agent: ${job.agent ?? "scout"}. Available: ${catalogue.roles.map(r => r.name).join(", ")}. ${catalogue.errors.join("; ")}`);
+            return {job, role: {...role, model: role.model ?? config.model, thinking: role.thinking ?? config.thinking}, id: single ? toolCallId : `${toolCallId}/${i + 1}`, state: "Queued"};
           });
           const summary = () => {
             if (single) return;
@@ -154,7 +175,8 @@ export function createSubagents(agentDir: string, sessionDir: string) {
               release = reserve(rootId);
               row.state = "Running"; row.started = Date.now();
               const relation: Relation = {parentSessionId: parentId, childSessionId: "", toolCallId: row.id, title: row.job.title || row.role.name,
-                runId: randomUUID(), rootSessionId: rootId, groupId, depth, role: row.role, attempt: 1};
+                runId: randomUUID(), rootSessionId: rootId, groupId, depth: 1, role: row.role, attempt: 1};
+              if (row.role.tools.includes("inherit")) relation.inheritedTools = inheritedAgentTools(parent.pi);
               const created = await opening.run(relation, () => server.agent.newSession(context("session/new", {cwd: parent.pi.sessionManager.getCwd(), mcpServers: mcpServers.get(parentId) ?? [],
                 _meta: {systemPrompt: {append: `${row.role.systemPrompt}\nYou are a delegated ${row.role.name} agent in Zepi. Work only on the assigned task. Use native tools; never claim verification without evidence. Your result returns to the parent. Parent session: ${parentId}.`}}}, client, signal)));
               childId = created.sessionId;
@@ -212,7 +234,7 @@ export function createSubagents(agentDir: string, sessionDir: string) {
             summary();
           } else {
             let next = 0;
-            await Promise.all(Array.from({length: Math.min(4, rows.length)}, async () => {while (next < rows.length) await run(rows[next++]!);}));
+            await Promise.all(Array.from({length: Math.min(config.parallel, rows.length)}, async () => {while (next < rows.length) await run(rows[next++]!);}));
           }
           await parent.host.drain();
           return {content: [{type: "text", text: rows.map((r,i) => `${single ? "" : `Step ${i+1} · `}${r.job.title || r.role.name} [${r.state}]\n${report(r)}`).join("\n\n")}],

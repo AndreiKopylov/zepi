@@ -6,7 +6,24 @@ All notable changes to Zepi are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Settings > AI > Subagents lets you manage roles, models, thinking levels and tools,
+  choose a delegation strategy (Off, Manual, Auto or Proactive) and limit parallel tasks
+  per batch. Roles are shared with `/agents`.
+
+### Changed
+
+- The main agent receives the current list of enabled roles and delegation guidance on each
+  prompt. Only the main agent can delegate; subagents cannot start further subagents.
+- Workers inherit the parent’s active tools by default. Bash and PowerShell are separate
+  choices that follow pi's tool configuration rather than the operating system.
+
 ### Fixed
+
+- Chat links with a filename and line number can now open nested project files without a
+  full path. Zepi also recognizes abbreviated filenames and offers a choice when several
+  files match. References with multiple line ranges open at the first range.
 
 - Jumping to a chat bookmark now places the highlighted text near the top of the chat
   instead of sometimes leaving it at the bottom, including in Markdown tables.
