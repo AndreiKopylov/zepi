@@ -53,6 +53,10 @@ impl MarkColor {
         })
         .into()
     }
+
+    fn highlight(self, active: bool) -> gpui::Hsla {
+        self.paint().opacity(if active { 0.34 } else { 0.20 })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -469,10 +473,7 @@ impl ThreadView {
                 .then(|| anchor.clone());
             highlights.push((
                 anchor.range.clone(),
-                mark.bookmark
-                    .color
-                    .paint()
-                    .opacity(if active { 0.58 } else { 0.38 }),
+                mark.bookmark.color.highlight(active),
             ));
             spans.push((
                 anchor.range.start,
@@ -600,11 +601,7 @@ impl ThreadView {
                 ));
                 (
                     target.bookmark.anchor.range.clone(),
-                    target
-                        .bookmark
-                        .color
-                        .paint()
-                        .opacity(if active { 0.58 } else { 0.38 }),
+                    target.bookmark.color.highlight(active),
                 )
             })
             .collect();

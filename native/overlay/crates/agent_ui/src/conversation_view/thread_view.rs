@@ -2890,8 +2890,10 @@ impl ThreadView {
             Some("Thread copy commands do not accept attachments")
         } else if command == "/clone" && !argument.is_empty() {
             Some("Usage: /clone (no arguments)")
-        } else if thread.status() != ThreadStatus::Idle {
-            Some("Wait for the current run to finish before copying the thread")
+        } else if thread.status() != ThreadStatus::Idle
+            && !(thread.status() == ThreadStatus::Generating && command == "/fork" && !argument.is_empty())
+        {
+            Some("Wait for the current run to finish or use Fork from Here on a saved message")
         } else if thread.is_draft_thread() || thread.parent_session_id().is_some() {
             Some("Only saved pi threads can be copied")
         } else {

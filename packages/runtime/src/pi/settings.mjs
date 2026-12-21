@@ -3,7 +3,7 @@ import {ModelRuntime, SettingsManager, readStoredCredential, FileSettingsStorage
 import { readFile, readdir, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { installBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
+import { installBrowse, repairBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
 import { defaultBrowseDirectory } from "../browser/config.mjs";
 import {httpProxyStatus, mergeHttpProxy, PiHttpSettingsError} from './http-settings.mjs';
 import {refreshModelCatalogs} from './model-catalog.mjs';
@@ -227,6 +227,11 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
         return JSON.stringify(value, null, 2) + "\n";
       });
       return browseStatus(dir, tools);
+    } else if (operation === "browse-repair") {
+      const { browseDir, browseTools } = await browserStatus();
+      await repairBrowse(browseDir);
+      await ensureBrowseMcp(directory, browseDir, browseTools);
+      return browseStatus(browseDir, browseTools);
     } else if (operation === "browse-check-update") {
       return checkBrowseUpdate((await browserStatus()).browseDir);
     } else if (operation === "browse-update") {

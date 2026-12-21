@@ -808,9 +808,19 @@ test('a live prompt reports its journal ID before the turn settles', {timeout: 2
     for (let i = 0; i < 200 && !saved(); i++) await new Promise(resolve => setImmediate(resolve));
     const early = saved();
     assert.ok(early, 'journal ID must arrive while the turn is running');
+    const {messageId} = early.update._meta!.zepiMessageSaved as {messageId: string};
+    const source = {cwd: h.cwd, sessionId: a.sessionId};
+    await assert.rejects(h.connection.agent.request('_zepi/session/copy', source), {
+      data: {errorKind: 'session_busy', message: 'session has a turn in flight'},
+    });
+    const {copy} = await h.connection.agent.request<{copy: {id: string; draft: string}}>(
+      '_zepi/session/copy', {...source, messageId});
+    assert.notEqual(copy.id, a.sessionId);
+    assert.equal(copy.draft, 'Mark me live');
     release();
     const response = await turn;
-    assert.equal((early.update._meta!.zepiMessageSaved as {messageId: string}).messageId, response._meta?.zepiPromptEntry);
+    assert.equal(messageId, response._meta?.zepiPromptEntry);
+    assert.match(h.text(a.sessionId), /Answer\./);
   } finally { release(); await h.dispose(); }
 });
 

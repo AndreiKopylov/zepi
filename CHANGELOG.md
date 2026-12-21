@@ -8,12 +8,19 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Added
 
+- Browser and Voice settings now list missing or empty files and offer **Repair installation**
+  to restore missing components without reinstalling Zepi.
 - Settings > AI > Subagents lets you manage roles, models, thinking levels and tools,
   choose a delegation strategy (Off, Manual, Auto or Proactive) and limit parallel tasks
   per batch. Roles are shared with `/agents`.
 
 ### Changed
 
+- **Fork from Here** and `/fork <id>` now work on saved prompts while the agent is running.
+  The menu explains why a fork is unavailable. Cloning still requires an idle thread.
+- All five chat bookmark colors now use softer highlights.
+- Idle browse MCP clients disconnect after 15 minutes and reconnect on demand. Active
+  calls and the shared browser relay stay running.
 - The main agent receives the current list of enabled roles and delegation guidance on each
   prompt. Only the main agent can delegate; subagents cannot start further subagents.
 - Workers inherit the parent’s active tools by default. Bash and PowerShell are separate
@@ -21,6 +28,9 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- A missing `browse.exe` no longer crashes the agent when a chat starts.
+- Voice repair restores missing files in existing engine folders and keeps the selected
+  Whisper version instead of reverting to the bundled version.
 - Chat links with a filename and line number can now open nested project files without a
   full path. Zepi also recognizes abbreviated filenames and offers a choice when several
   files match. References with multiple line ranges open at the first range.
