@@ -7,6 +7,12 @@ param(
     [switch]$Zip
 )
 $ErrorActionPreference = 'Stop'
+# A detached 5.1 session once lost Get-FileHash mid-run after the long build.
+# Load modules eagerly and verify the late-used cmdlets before doing any work.
+Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Archive
+foreach ($name in 'Get-FileHash', 'Compress-Archive') {
+    if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { throw "required cmdlet unavailable: $name" }
+}
 if (-not $Repo) { $Repo = Split-Path $PSScriptRoot -Parent }
 $Repo = (Resolve-Path -LiteralPath $Repo).ProviderPath
 $rt = Get-Content (Join-Path $Repo 'native\overlay\crates\zed\src\zepi_runtime.rs') -Raw
