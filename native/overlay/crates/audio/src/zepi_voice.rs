@@ -146,29 +146,73 @@ pub fn save_config(root: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
+fn present(path: &Path) -> bool {
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
 fn cuda_ready(folder: &Path) -> bool {
-    CUBLAS.iter().all(|dll| folder.join(dll).is_file())
+    CUBLAS.iter().all(|dll| present(&folder.join(dll)))
+}
+
+fn engine_files(backend: Backend) -> impl Iterator<Item = &'static str> {
+    let cuda = ["ggml-cuda.dll", "cudart64_110.dll"];
+    ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll"]
+        .into_iter()
+        .chain(cuda.into_iter().filter(move |_| backend == Backend::Cuda))
+}
+
+fn engine_ready(folder: &Path, backend: Backend) -> bool {
+    engine_files(backend).all(|name| present(&folder.join(name)))
+}
+
+fn selected_version(root: &Path) -> String {
+    fs::read_to_string(root.join(ACTIVE_VERSION))
+        .ok()
+        .filter(|value| version_number(value).is_some())
+        .unwrap_or_else(|| VERSION.to_owned())
+}
+
+pub fn missing_files(root: &Path) -> Vec<String> {
+    let version = selected_version(root);
+    let mut files = vec![MODEL.to_owned(), VAD.to_owned()];
+    for backend in [Backend::Cpu, Backend::Cuda] {
+        let folder = backend.folder(&version);
+        files.extend(engine_files(backend).map(|name| format!("{folder}/{name}")));
+        if backend == Backend::Cuda {
+            files.extend(CUBLAS.map(|name| format!("{folder}/{name}")));
+        }
+    }
+    let mut started = root.join(ACTIVE_VERSION).exists();
+    files.retain(|name| {
+        let path = root.join(name);
+        let Ok(meta) = path.metadata() else { return true };
+        started = true;
+        !meta.is_file() || meta.len() == 0
+    });
+    if !started
+        && ![Backend::Cpu, Backend::Cuda].iter().any(|b| root.join(b.folder(&version)).exists())
+    {
+        files.clear();
+    }
+    files
 }
 
 fn engines_ready(root: &Path, version: &str) -> bool {
     let cuda = root.join(Backend::Cuda.folder(version));
-    root.join(Backend::Cpu.folder(version))
-        .join("whisper-cli.exe")
-        .is_file()
-        && cuda.join("whisper-cli.exe").is_file()
+    engine_ready(&root.join(Backend::Cpu.folder(version)), Backend::Cpu)
+        && engine_ready(&cuda, Backend::Cuda)
         && cuda_ready(&cuda)
 }
 
 pub fn installed_version(root: &Path) -> Option<String> {
-    if !root.join(MODEL).is_file() || !root.join(VAD).is_file() {
+    if !present(&root.join(MODEL)) || !present(&root.join(VAD)) {
         return None;
     }
-    if let Ok(active) = fs::read_to_string(root.join(ACTIVE_VERSION)) {
-        if version_number(&active).is_some() && engines_ready(root, &active) {
-            return Some(active);
-        }
+    let active = selected_version(root);
+    if engines_ready(root, &active) {
+        return Some(active);
     }
-    engines_ready(root, VERSION).then(|| VERSION.to_owned())
+    (active != VERSION && engines_ready(root, VERSION)).then(|| VERSION.to_owned())
 }
 
 pub fn installed(root: &Path) -> bool {
@@ -184,12 +228,12 @@ async fn install_engine(
     reuse_cuda: Option<&Path>,
 ) -> Result<()> {
     let folder = root.join(backend.folder(version));
-    let engine = folder.join("whisper-cli.exe");
-    if engine.is_file() && (backend == Backend::Cpu || cuda_ready(&folder)) {
+    let ready = engine_ready(&folder, backend);
+    if ready && (backend == Backend::Cpu || cuda_ready(&folder)) {
         return Ok(());
     }
     let stage = tempfile::tempdir_in(root)?;
-    if !engine.is_file() {
+    if !ready {
         let zip = stage.path().join(&asset.name);
         download(
             &format!("{RELEASES}/download/{tag}/{}", asset.name),
@@ -204,8 +248,7 @@ async fn install_engine(
             .into_iter()
             .find(|dir| dir.join("whisper-cli.exe").is_file())
             .context("The package does not contain whisper-cli.exe")?;
-        let bin = stage.path().join("bin");
-        fs::create_dir(&bin)?;
+        fs::create_dir_all(&folder)?;
         for entry in fs::read_dir(binary_dir)? {
             let entry = entry?;
             if entry.file_type()?.is_file()
@@ -215,20 +258,19 @@ async fn install_engine(
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("dll")))
             {
-                fs::rename(entry.path(), bin.join(entry.file_name()))?;
+                let target = folder.join(entry.file_name());
+                if !present(&target) {
+                    fs::rename(entry.path(), target)?;
+                }
             }
         }
-        if let Err(error) = fs::rename(bin, &folder) {
-            if !engine.is_file() {
-                return Err(error.into());
-            }
-        }
+        ensure!(engine_ready(&folder, backend), "Whisper files missing after extraction. Check antivirus quarantine.");
     }
     if backend == Backend::Cuda && !cuda_ready(&folder) {
         if let Some(previous) = reuse_cuda.filter(|dir| cuda_ready(dir)) {
             for dll in CUBLAS {
                 let target = folder.join(dll);
-                if !target.is_file() {
+                if !present(&target) {
                     fs::copy(previous.join(dll), stage.path().join(dll))?;
                     fs::rename(stage.path().join(dll), target)?;
                 }
@@ -254,9 +296,9 @@ async fn install_engine(
         );
         for dll in CUBLAS {
             let target = folder.join(dll);
-            if !target.is_file() {
+            if !present(&target) {
                 if let Err(error) = fs::rename(bin.join(dll), &target) {
-                    if !target.is_file() {
+                    if !present(&target) {
                         return Err(error.into());
                     }
                 }
@@ -268,31 +310,41 @@ async fn install_engine(
 
 pub async fn install(root: &Path) -> Result<()> {
     fs::create_dir_all(root)?;
-    let tag = format!("v{VERSION}");
-    for (backend, name, digest) in [
-        (
-            Backend::Cpu,
-            CPU_ZIP,
-            "sha256:49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a",
-        ),
-        (
-            Backend::Cuda,
-            CUDA_ZIPS[1],
-            "sha256:1776668730f5594a0b15f930225779e863dd8280397f9ee7c6e47ccf82bbb203",
-        ),
-    ] {
-        install_engine(
-            root,
-            backend,
-            VERSION,
-            &tag,
-            &Asset {
-                name: name.into(),
-                digest: Some(digest.into()),
-            },
-            None,
-        )
-        .await?;
+    let version = selected_version(root);
+    if version != VERSION {
+        if !engines_ready(root, &version) {
+            let release = release_assets(&version)?;
+            for (backend, asset) in [(Backend::Cpu, &release.cpu), (Backend::Cuda, &release.cuda)] {
+                install_engine(root, backend, &version, &release.tag, asset, None).await?;
+            }
+        }
+    } else {
+        let tag = format!("v{VERSION}");
+        for (backend, name, digest) in [
+            (
+                Backend::Cpu,
+                CPU_ZIP,
+                "sha256:49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a",
+            ),
+            (
+                Backend::Cuda,
+                CUDA_ZIPS[1],
+                "sha256:1776668730f5594a0b15f930225779e863dd8280397f9ee7c6e47ccf82bbb203",
+            ),
+        ] {
+            install_engine(
+                root,
+                backend,
+                VERSION,
+                &tag,
+                &Asset {
+                    name: name.into(),
+                    digest: Some(digest.into()),
+                },
+                None,
+            )
+            .await?;
+        }
     }
     let stage = tempfile::tempdir_in(root)?;
     for (name, url, hash) in [
@@ -308,16 +360,19 @@ pub async fn install(root: &Path) -> Result<()> {
         ),
     ] {
         let target = root.join(name);
-        if !target.is_file() {
+        if !present(&target) {
             let file = stage.path().join(name);
             download(url, &file, hash)?;
             if let Err(error) = fs::rename(file, &target) {
-                if !target.is_file() {
+                if !present(&target) {
                     return Err(error.into());
                 }
             }
         }
     }
+    let missing = missing_files(root);
+    ensure!(missing.is_empty() && installed_version(root).is_some(),
+        "Missing files after installation: {}. Check antivirus quarantine.", missing.join(", "));
     Ok(())
 }
 
@@ -395,7 +450,12 @@ pub fn check_update(installed: &str) -> Result<Option<EngineUpdate>> {
     let Some(version) = newer_release(&latest, installed)? else {
         return Ok(None);
     };
-    let stable = read_release("latest")?;
+    release_assets(version).map(Some)
+}
+
+fn release_assets(version: &str) -> Result<EngineUpdate> {
+    let stable = read_release(&format!("tags/v{version}"))?;
+    ensure!(stable.tag_name == format!("v{version}"), "Unexpected Whisper version");
     let (tag, assets) = if let Some(assets) = stable.windows_assets() {
         (stable.tag_name.clone(), assets)
     } else {
@@ -416,12 +476,12 @@ pub fn check_update(installed: &str) -> Result<Option<EngineUpdate>> {
             )?,
         )
     };
-    Ok(Some(EngineUpdate {
+    Ok(EngineUpdate {
         version: version.into(),
         tag,
         cpu: assets.0,
         cuda: assets.1,
-    }))
+    })
 }
 
 pub async fn update(root: &Path, update: &EngineUpdate) -> Result<()> {
@@ -451,7 +511,7 @@ pub async fn update(root: &Path, update: &EngineUpdate) -> Result<()> {
     .await
     .context("Updating the NVIDIA CUDA engine")?;
     ensure!(
-        engines_ready(root, &update.version),
+        engines_ready(root, &update.version) && present(&root.join(MODEL)) && present(&root.join(VAD)),
         "The updated Whisper engines are incomplete"
     );
     let mut active = tempfile::NamedTempFile::new_in(root)?;
@@ -839,16 +899,20 @@ mod tests {
         let cuda = root.join(Backend::Cuda.folder(VERSION));
         fs::create_dir_all(&cpu).unwrap();
         fs::create_dir_all(&cuda).unwrap();
-        let required = [
-            cpu.join("whisper-cli.exe"),
-            root.join(MODEL),
-            root.join(VAD),
-            cuda.join("whisper-cli.exe"),
-        ];
-        for file in required.into_iter().chain(CUBLAS.map(|dll| cuda.join(dll))) {
+        assert!(missing_files(root).contains(&MODEL.to_owned()));
+        for file in [root.join(MODEL), root.join(VAD)].into_iter()
+            .chain(engine_files(Backend::Cpu).map(|file| cpu.join(file)))
+            .chain(engine_files(Backend::Cuda).map(|file| cuda.join(file)))
+            .chain(CUBLAS.map(|dll| cuda.join(dll)))
+        {
             assert!(!config.available(root));
-            File::create(file).unwrap();
+            fs::write(file, b"ok").unwrap();
         }
+        assert!(missing_files(root).is_empty());
+        fs::write(cpu.join("whisper.dll"), b"").unwrap();
+        assert_eq!(missing_files(root), [format!("{}/whisper.dll", Backend::Cpu.folder(VERSION))]);
+        assert!(!config.available(root));
+        fs::write(cpu.join("whisper.dll"), b"ok").unwrap();
         assert!(config.available(root));
         config.backend = Backend::Cuda;
         assert!(config.available(root));
@@ -916,19 +980,21 @@ mod tests {
             for backend in [Backend::Cpu, Backend::Cuda] {
                 let folder = root.join(backend.folder(version));
                 fs::create_dir(&folder).unwrap();
-                File::create(folder.join("whisper-cli.exe")).unwrap();
+                for name in engine_files(backend) {
+                    fs::write(folder.join(name), b"ok").unwrap();
+                }
             }
         }
         for model in [MODEL, VAD] {
-            File::create(root.join(model)).unwrap();
+            fs::write(root.join(model), b"ok").unwrap();
         }
         for dll in CUBLAS {
-            File::create(root.join(Backend::Cuda.folder(VERSION)).join(dll)).unwrap();
+            fs::write(root.join(Backend::Cuda.folder(VERSION)).join(dll), b"ok").unwrap();
         }
         fs::write(root.join(ACTIVE_VERSION), next).unwrap();
         assert_eq!(installed_version(root).as_deref(), Some(VERSION));
         for dll in CUBLAS {
-            File::create(root.join(Backend::Cuda.folder(next)).join(dll)).unwrap();
+            fs::write(root.join(Backend::Cuda.folder(next)).join(dll), b"ok").unwrap();
         }
         assert_eq!(installed_version(root).as_deref(), Some(next));
     }

@@ -1,6 +1,7 @@
 export function installBrowse(dir: string): Promise<Record<string, unknown>>;
+export function repairBrowse(dir: string): Promise<Record<string, unknown>>;
 export function updateBrowse(dir: string): Promise<Record<string, unknown>>;
-export function checkBrowseUpdate(dir: string): Promise<{ current: string; latest: string; updateAvailable: boolean }>;
+export function checkBrowseUpdate(dir: string): Promise<{ current: string; latest: string; updateAvailable: boolean } | { installed: false; missing: string[] }>;
 export function browseStatus(dir: string): Promise<Record<string, unknown>>;
 export function pairBrowse(dir: string): Promise<string>;
 export function setBrowseSettings(dir: string, changes: Record<string, unknown>): Promise<Record<string, unknown>>;

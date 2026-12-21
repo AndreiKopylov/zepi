@@ -7,8 +7,7 @@ import {client, methods} from '@agentclientprotocol/sdk';
 import {startZepiAgent} from '../src/server.ts';
 import {fixtureModel, declaredTools} from './fixture-model.ts';
 
-const shell = process.platform === 'win32' ? 'powershell' : 'bash';
-const native = ['read', 'edit', 'write', 'find', 'grep', 'ls', shell];
+const native = ['read', 'edit', 'write', 'find', 'grep', 'ls', 'bash'];
 
 test('pi defaultTools controls native declarations, modifiers, reload and delayed plugin registrations', {timeout: 30_000}, async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'zepi-default-tools-')));
@@ -46,12 +45,14 @@ test('pi defaultTools controls native declarations, modifiers, reload and delaye
     await connection.agent.request(methods.agent.initialize,{protocolVersion:1,clientCapabilities:{elicitation:{form:{}}}});
     for (const [configured, expected, dormant, codemode] of [
       [undefined,native,false,false], [[],[],false,false], [['read'],['read'],false,false],
-      [['+codemode','-edit'],process.platform === 'win32' ? ['read','write'] : ['read','write','bash'],false,true], [['read','dormant'],['read'],true,false],
+      [['+codemode','-edit'],['read','write','bash'],false,true],
+      [['-bash','+powershell'],['read','edit','write','powershell'],false,false],
+      [['bash','powershell'],['bash','powershell'],false,false], [['read','dormant'],['read'],true,false],
     ] as [string[]|undefined,string[],boolean,boolean][]) {
       await configure(configured);
       const saved = await readFile(settingsPath,'utf8');
       const task = await newTask(); await inspect(task.sessionId);
-      assert.deepEqual(active.filter(name=>native.includes(name)).sort(), [...expected].sort());
+      assert.deepEqual(active.filter(name=>native.includes(name) || name === 'powershell').sort(), [...expected].sort());
       assert.ok(active.includes('regular')); assert.equal(active.includes('dormant'),dormant);
       assert.equal(active.includes('codemode'),codemode);
       assert.equal(await readFile(settingsPath,'utf8'),saved,'task creation must not rewrite user defaults');

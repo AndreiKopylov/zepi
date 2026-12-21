@@ -554,7 +554,8 @@ export class PiAcpAgent {
             live?.ownership?.check();
             signal.throwIfAborted();
             if (this.disposed || this.tombstones.has(sessionId)) throw adapterError("session_terminated");
-            if (live?.busy || this.live.get(sessionId) !== live || this.opening.has(sessionId) || this.deleting.has(sessionId))
+            const busy = messageId === undefined ? live?.busy : live?.closing || live?.configReserved;
+            if (busy || this.live.get(sessionId) !== live || this.opening.has(sessionId) || this.deleting.has(sessionId))
                 throw adapterError("session_busy");
         };
         checkSource();

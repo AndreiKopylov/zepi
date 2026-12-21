@@ -66,6 +66,7 @@ const MERMAID_ZOOM_DEBOUNCE: Duration = Duration::from_millis(300);
 /// If the callback returns `None`, the default link style will be used.
 type LinkStyleCallback = Rc<dyn Fn(&str, &App) -> Option<TextStyleRefinement>>;
 pub type CodeSpanLinkCallback = Arc<dyn Fn(&str, &App) -> Option<SharedString> + 'static>;
+type ContextualCodeSpanLink = Arc<dyn Fn(&str, &str, &App) -> Option<SharedString> + 'static>;
 type UrlHoverCallback = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 type SourceClickCallback = Box<dyn Fn(usize, usize, &mut Window, &mut App) -> bool>;
 type CheckboxToggleCallback = Rc<dyn Fn(Range<usize>, bool, &mut Window, &mut App)>;
@@ -1938,7 +1939,7 @@ pub struct MarkdownElement {
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     on_url_hover: Option<UrlHoverCallback>,
-    code_span_link: Option<CodeSpanLinkCallback>,
+    code_span_link: Option<ContextualCodeSpanLink>,
     on_source_click: Option<SourceClickCallback>,
     on_checkbox_toggle: Option<CheckboxToggleCallback>,
     on_mermaid_zoom: Option<MermaidZoomCallback>,
@@ -2052,8 +2053,15 @@ impl MarkdownElement {
     }
 
     pub fn on_code_span_link(
-        mut self,
+        self,
         callback: impl Fn(&str, &App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.on_code_span_link_with_context(move |text, _, cx| callback(text, cx))
+    }
+
+    pub fn on_code_span_link_with_context(
+        mut self,
+        callback: impl Fn(&str, &str, &App) -> Option<SharedString> + 'static,
     ) -> Self {
         self.code_span_link = Some(Arc::new(callback));
         self
@@ -2105,6 +2113,7 @@ impl MarkdownElement {
         &self,
         builder: &mut MarkdownElementBuilder,
         text: &str,
+        source: &str,
         range: Range<usize>,
         cx: &App,
     ) {
@@ -2114,7 +2123,7 @@ impl MarkdownElement {
         {
             self.code_span_link
                 .as_ref()
-                .and_then(|callback| callback(text, cx))
+                .and_then(|callback| callback(text, &source[..range.start], cx))
         } else {
             None
         };
@@ -3589,12 +3598,13 @@ impl Element for MarkdownElement {
                     self.push_markdown_code_span(
                         &mut builder,
                         &parsed_markdown.source[range.clone()],
+                        &parsed_markdown.source,
                         range.clone(),
                         cx,
                     );
                 }
                 MarkdownEvent::SubstitutedCode(text) => {
-                    self.push_markdown_code_span(&mut builder, text, range.clone(), cx);
+                    self.push_markdown_code_span(&mut builder, text, &parsed_markdown.source, range.clone(), cx);
                 }
                 MarkdownEvent::Html => {
                     let html = &parsed_markdown.source[range.clone()];
@@ -3620,6 +3630,7 @@ impl Element for MarkdownElement {
                         self.push_markdown_code_span(
                             &mut builder,
                             code,
+                            &parsed_markdown.source,
                             code_start..code_start + code.len(),
                             cx,
                         );

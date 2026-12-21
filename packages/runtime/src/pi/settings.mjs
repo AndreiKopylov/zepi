@@ -3,11 +3,13 @@ import {ModelRuntime, SettingsManager, readStoredCredential, FileSettingsStorage
 import { readFile, readdir, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { installBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
+import { installBrowse, repairBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
 import { defaultBrowseDirectory } from "../browser/config.mjs";
 import {httpProxyStatus, mergeHttpProxy, PiHttpSettingsError} from './http-settings.mjs';
 import {refreshModelCatalogs} from './model-catalog.mjs';
 import {connectionRevision, projectConnections, normalizeModelIds, connectionEndpoint, fetchConnectionModels, resolveDraftKey, specEntry} from './custom-models.mjs';
+
+import {agentSettings, updateAgentSettings, RoleError} from './agent-roles.mjs';
 
 export class PiConfigError extends Error {}
 
@@ -83,6 +85,8 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
 
   async function status(refreshModels = false) {
     const manager = settings();
+    let defaultTools;
+    try { defaultTools = manager.getDefaultTools(); } catch { defaultTools = []; }
     if (manager.drainErrors().length) throw new PiConfigError("Unable to read pi settings.json. Fix the configuration and try again.");
     const validated = await validateModels(modelsPath);
     const modelRuntime = await runtime();
@@ -132,10 +136,11 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       defaultModel: manager.getDefaultModel() ?? "",
       defaultThinkingLevel: manager.getDefaultThinkingLevel() ?? "off",
       enabledModels: patterns,
+      subagents: await agentSettings(directory, defaultTools),
       theme: manager.getGlobalSettings().theme ?? null,
       themes: await themeNames(),
       defaultTools: (await readJson(join(directory, "settings.json"))).defaultTools ?? null,
-      defaultToolsEffective: (() => { try { return manager.getDefaultTools() ?? null; } catch { return null; } })(),
+      defaultToolsEffective: defaultTools ?? null,
       httpProxy: httpProxyStatus(manager.getGlobalSettings()),
       browser: await browserStatus(),
       customConnections: projectConnections(validated.providers, modelRuntime),
@@ -147,7 +152,12 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const currentStatus = ["status", "check-update", "import"].includes(operation) ? null : await status();
     if (operation === "theme-status") return currentStatus;
-    if (operation === 'http-proxy') {
+    if (['subagent-policy','subagent-save','subagent-remove'].includes(operation)) {
+      try { await updateAgentSettings(directory, request, currentStatus.providers); }
+      catch (error) {
+        throw new PiConfigError(error instanceof RoleError ? error.message : 'Unable to save subagent settings. Check the configuration and permissions.');
+      }
+    } else if (operation === 'http-proxy') {
       new FileSettingsStorage(directory, directory).withLock('global', current => {
         try { return JSON.stringify(mergeHttpProxy(current ? JSON.parse(current) : {}, request.proxy, request.expected), null, 2) + '\n'; }
         catch (error) { throw new PiConfigError(error instanceof PiHttpSettingsError ? error.message : 'Unable to read global HTTP proxy settings. Repair settings.json before saving.'); }
@@ -217,6 +227,11 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
         return JSON.stringify(value, null, 2) + "\n";
       });
       return browseStatus(dir, tools);
+    } else if (operation === "browse-repair") {
+      const { browseDir, browseTools } = await browserStatus();
+      await repairBrowse(browseDir);
+      await ensureBrowseMcp(directory, browseDir, browseTools);
+      return browseStatus(browseDir, browseTools);
     } else if (operation === "browse-check-update") {
       return checkBrowseUpdate((await browserStatus()).browseDir);
     } else if (operation === "browse-update") {

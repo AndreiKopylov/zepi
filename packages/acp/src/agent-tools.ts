@@ -1,19 +1,25 @@
 import type { AgentSession, ToolInfo, ToolDefinition } from "@earendil-works/pi-coding-agent";
 
-export const agentToolCategories = ["read", "edit", "write", "bash", "browser", "subagent", "extensions", "mcp"];
+import {createToolNameMatcher, validAgentToolSelector} from "../../runtime/src/pi/agent-roles.mjs";
 const mcpPath = "<inline:agentprism-pi-acp-mcp>";
 const discovery = new Map([['codemode', 'builtin:codemode'], ['tool_search', 'builtin:tool-search']]);
-// Windows has no bash: pi's own powershell tool replaces it and is builtin, so it needs an explicit pass.
-const platformShell = (tool: ToolInfo) => tool.name === "powershell" && process.platform === "win32";
-
-export function validAgentToolSelector(value: string): boolean {
-  return agentToolCategories.includes(value) || /^(?:tool|mcp):[A-Za-z0-9_.-]+$/.test(value);
-}
+const isShell = (name: string) => name === "bash" || name === "powershell";
 
 export function availableAgentTools(tools: ToolInfo[]): ToolInfo[] {
-  return tools.filter(tool => platformShell(tool) || discovery.get(tool.name) === tool.sourceInfo.path || (tool.name !== "bash" || tool.sourceInfo.source === 'sdk') && tool.sourceInfo.source !== "builtin"
+  return tools.filter(tool => isShell(tool.name)
+    ? tool.sourceInfo.path === "builtin:" + tool.name || tool.sourceInfo.source === "sdk" ||
+      (tool.name === "bash" && tool.sourceInfo.path === "<inline:agentprism-pi-acp-control>")
+    : discovery.get(tool.name) === tool.sourceInfo.path || tool.sourceInfo.source !== "builtin"
     && !tool.sourceInfo.path.startsWith("builtin:") && !tool.sourceInfo.path.startsWith("<builtin:")
     && tool.sourceInfo.path !== "<inline:agentprism-pi-acp-control>");
+}
+
+export function inheritedAgentTools(session: AgentSession): string[] {
+  const active = new Set(session.getActiveToolNames());
+  return availableAgentTools(session.getAllTools())
+    .filter(tool => tool.exposure !== "hidden" &&
+      (active.has(tool.name) || tool.exposure === "codemode" || tool.exposure === "deferred"))
+    .map(tool => tool.name);
 }
 
 /** Resolve against the current pi registry, including extensions loaded on reload. */
@@ -29,7 +35,6 @@ export function resolveAgentTools(selectors: string[] | undefined, tools: ToolIn
       if (selector === "browser") return tool.sourceInfo.path === mcpPath && tool.name.startsWith("mcp__browse__");
       if (selector.startsWith("mcp:")) return tool.sourceInfo.path === mcpPath && tool.name.startsWith(`mcp__${selector.slice(4)}__`);
       if (selector === "read") return ["read", "find", "grep", "ls"].includes(tool.name) && tool.sourceInfo.source === "sdk";
-      if (selector === "bash") return tool.name === "bash" || platformShell(tool);
       return tool.name === selector.replace(/^tool:/, "");
     });
     if (requireMatches && !matches.length && (selector.startsWith("tool:") || selector.startsWith("mcp:"))) {
@@ -41,7 +46,8 @@ export function resolveAgentTools(selectors: string[] | undefined, tools: ToolIn
 }
 
 /** pi owns declarations and discovery; the role restricts every way of calling a tool. */
-export function installAgentToolPolicy(session: AgentSession, selectors: string[]|undefined, filter: (tool:ToolInfo)=>boolean) {
+export function installAgentToolPolicy(session: AgentSession, selectors: string[]|undefined, filter: (tool:ToolInfo)=>boolean, inherited?: string[]) {
+  const parentTools = selectors?.includes("inherit") ? new Set(inherited ?? []) : undefined;
   const allTools = session.getAllTools.bind(session);
   let allowed = new Set<string>();
   let previous = new Map<string,string>();
@@ -73,7 +79,15 @@ export function installAgentToolPolicy(session: AgentSession, selectors: string[
         else exposures.set(tool,tool.exposure);
       }
       const tools=allTools();
-      allowed=new Set(resolveAgentTools(selectors,tools.filter(filter),reset));
+      allowed = parentTools
+        ? new Set(availableAgentTools(tools).map(tool => tool.name).filter(name => parentTools.has(name)))
+        : new Set(resolveAgentTools(selectors, tools, reset));
+      const configured = createToolNameMatcher([...defaults]);
+      for (const tool of tools) {
+        if (!filter(tool) || (!parentTools && isShell(tool.name) && !configured(tool.name))) {
+          allowed.delete(tool.name);
+        }
+      }
       const automatic=new Set<string>();
       for(const tool of tools.filter(tool=>allowed.has(tool.name))) {
         const config=definition(tool.name);
@@ -90,12 +104,13 @@ export function installAgentToolPolicy(session: AgentSession, selectors: string[
         const config=definition(tool.name);
         if(!allowed.has(tool.name)) {if(config)config.exposure='hidden';continue;}
         if(!['direct','model-only'].includes(tool.exposure))continue;
+        if(tool.name === 'subagent' && previous.get(tool.name) === 'hidden') active.add(tool.name);
         if(pending.has(tool.name)){active.add(tool.name);pending.delete(tool.name);}
         if(!selectors || !reset&&['direct','model-only'].includes(previous.get(tool.name)??''))continue;
-        if(tool.sourceInfo.source==='sdk'||selectors.includes(`tool:${tool.name}`)||config?.defaultActive!==false)active.add(tool.name);
+        if(parentTools || tool.sourceInfo.source==='sdk'||selectors.includes(`tool:${tool.name}`)||config?.defaultActive!==false)active.add(tool.name);
       }
       for(const name of automatic)active.add(name);
-      previous=new Map(tools.map(tool=>[tool.name,tool.exposure]));
+      previous=new Map(tools.map(tool=>[tool.name,allowed.has(tool.name) ? tool.exposure : 'hidden']));
       session.setActiveToolsByName([...active]);
       lastActive = new Set(session.getActiveToolNames());
     } finally {refreshing=false;}

@@ -6,7 +6,7 @@ import {preparePromptContent} from './prompt-content.ts';
 import {createDeliveryLedger, DELIVERY} from './delivery.ts';
 import {nativeUiAction} from './native-ui.ts';
 import { runAcp } from "../adapter/src/lib.js";
-import { createAgentSession, ModelRuntime, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { basename, dirname, join } from "node:path";
 import { readdir, rm, stat } from "node:fs/promises";
 import { watch } from "node:fs";
@@ -17,7 +17,8 @@ import { editorQueryTools } from "./editor-query.ts";
 import { accessPolicy } from "./access-policy.ts";
 import { installPiCommands } from "./pi-commands.ts";
 import { copyThreadHistory } from "./pi-session-commands.ts";
-import { createSubagents } from "./subagents.ts";
+import { createSubagents, delegationPrompt } from "./subagents.ts";
+import { zepiDefaultTools } from "../../runtime/src/pi/agent-roles.mjs";
 import { installAgentToolPolicy } from "./agent-tools.ts";
 import { configuredMcp } from "../../runtime/src/pi/extensions.mjs";
 import { browserEnvironment } from "../../runtime/src/browser/config.mjs";
@@ -121,7 +122,7 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
       createAgentSession: async options => {
         if (!options.cwd || !options.sessionManager) throw new Error("Missing ACP session context.");
         const client = await clientReady;
-        let liveSession:AgentSession|undefined;
+        let delegation = "";
         const images = codemodeImages();
         // Settings are owned by pi. New tasks see credentials/models changed in
         // Zepi's settings without replacing the model of an active conversation.
@@ -130,13 +131,13 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
         // reload additions. Only the absent-setting fallback is Zepi-specific.
         if (options.settingsManager) {
           const defaults = options.settingsManager.getDefaultTools.bind(options.settingsManager);
-          options.settingsManager.getDefaultTools = () => defaults() ?? ["read", "edit", "write", "find", "grep", "ls", process.platform === "win32" ? "powershell" : "bash"];
+          options.settingsManager.getDefaultTools = () => defaults() ?? [...zepiDefaultTools];
         }
         if (options.resourceLoader) {
           const getExtensions = options.resourceLoader.getExtensions.bind(options.resourceLoader);
           options.resourceLoader.getExtensions = () => {
             const loaded = getExtensions();
-            return { ...loaded, extensions: [...loaded.extensions, accessPolicy()] };
+            return { ...loaded, extensions: [...loaded.extensions, accessPolicy(() => delegation)] };
           };
           const python = process.env.ZEPI_PYTHON;
           const hasOfficePython = python && (await stat(python).catch(() => undefined))?.isFile();
@@ -168,7 +169,6 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
             .map(tool => ({...tool, defaultActive: false})),
             ...(subagents.enabled ? [subagents.tool(options.sessionManager.getSessionId(), client)] : [])],
         });
-        liveSession=created.session;
         // dsh-style tool rows: the model writes a short UI description for shell commands.
         for (const toolName of ["bash", "pwsh", "powershell"]) {
           const params = created.session.getToolDefinition(toolName)?.parameters as { properties?: Record<string, unknown>; required?: string[] } | undefined;
@@ -208,10 +208,10 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
         };
         // Role restrictions apply after discovery.
         const child = subagents.register(created.session);
-        const decisionTools = new Set<string>();
+        const selectors = child ? child.role?.tools ?? ["read"] : undefined;
+        const canDelegate = subagents.enabled && !child;
         let toolPolicy: ReturnType<typeof installAgentToolPolicy>;
-        try { toolPolicy = installAgentToolPolicy(created.session, child ? child.role?.tools ?? ["read"] : undefined,
-          tool => !decisionTools.has(tool.name)); }
+        try { toolPolicy = installAgentToolPolicy(created.session, selectors, tool => tool.name !== "subagent" || !!delegation, child?.inheritedTools); }
         catch (error) {created.session.dispose(); throw error;}
         const reload = created.session.reload.bind(created.session);
         created.session.reload = async (...args) => {
@@ -224,6 +224,7 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
         created.session.prompt = async (...args) => {
           // The adapter runs pi.prompt inside the MCP turn boundary, so registrations
           // have settled here; the strict role check belongs at this first prompt.
+          delegation = canDelegate ? await delegationPrompt(agentDir) : "";
           if (!roleChecked) { roleChecked = true; toolPolicy.reset(); } else toolPolicy.changed();
           try { return await dispatch(...args); } finally { toolPolicy.registered(); }
         };

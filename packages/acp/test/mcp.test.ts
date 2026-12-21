@@ -26,7 +26,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   const {id, method, params} = JSON.parse(line);
   if (id === undefined) return;
   const result = method === 'initialize' ? {protocolVersion:params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'cache-fixture',version:'1'}}
+    : method === 'tools/call' ? {content:[{type:'text',text:String(process.pid)}]}
     : {tools:[{name:tool, inputSchema:{type:'object',properties:{}}}]};
+  if (method === 'tools/call') {
+    setTimeout(() => process.stdout.write(JSON.stringify({jsonrpc:'2.0', id, result}) + '\\n'), 120);
+    return;
+  }
   process.stdout.write(JSON.stringify({jsonrpc:'2.0', id, result}) + '\\n');
 });`);
     const legacy = join(cache, 'fixture-abc.json');
@@ -56,6 +61,29 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     assert.equal(remaining.length, 2);
     assert.ok(remaining.includes('notes.json'));
     assert.ok(!remaining.includes(alpha) && !remaining.includes('fixture-abc.json'));
+
+    const server = {name:'browse', command:process.execPath, args:[script], env:[{name:'ZEPI_FIXTURE_TOOL',value:'browse'}]};
+    const signal = new AbortController().signal;
+    const original = globalThis.setTimeout;
+    globalThis.setTimeout = new Proxy(original, {
+      apply(target, receiver, args) {
+        if (args[1] === 15 * 60_000) args[1] = 50;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    try {
+      for (const mode of ['cold', 'cached']) {
+        const handle = await connectManagedMcpClient(cache, server, signal, 5000, realSleep);
+        try {
+          await handle.listTools(undefined, signal, 5000);
+          const invoke = () => handle.callTool('browse', {}, signal, 5000);
+          const first = await invoke();
+          assert.deepEqual(await invoke(), first, mode);
+          await new Promise(resolve => setTimeout(resolve, 150));
+          assert.notDeepEqual(await invoke(), first, mode);
+        } finally { await handle.close(); }
+      }
+    } finally { globalThis.setTimeout = original; }
   } finally { await rm(dir, {recursive:true,force:true}); }
 });
 

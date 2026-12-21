@@ -4508,7 +4508,10 @@ fn render_agent_markdown(
         .on_url_click(move |text, window, cx| {
             thread_view::open_link(text, &workspace, window, cx);
         })
-        .on_code_span_link(move |text, cx| resolver.try_resolve(text, cx))
+        .on_code_span_link_with_context(move |text, before, cx| {
+            let expanded = AgentCodeSpanResolver::expand_short_filename(text, before);
+            resolver.try_resolve(expanded.as_deref().unwrap_or(text), cx)
+        })
 }
 
 /// Shared, cloneable handle for resolving inline markdown code spans like
@@ -4557,6 +4560,32 @@ impl AgentCodeSpanResolver {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn expand_short_filename(text: &str, before: &str) -> Option<String> {
+        let tail = text.strip_prefix("...").or_else(|| text.strip_prefix('…'))?;
+        let (file, lines) = tail.rsplit_once(':')?;
+        let (stem, extension) = file.rsplit_once('.')?;
+        if stem.is_empty() || file.contains(['/', '\\']) || !lines.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        // A report may give the command name once, followed by several abbreviated filenames.
+        let line = before.trim_end_matches('`').rsplit('\n').next()?;
+        let mut spans = line.rsplit('`');
+        while let (Some(separator), Some(previous)) = (spans.next(), spans.next()) {
+            if !separator.chars().all(|c| c.is_whitespace() || "—–-+:,".contains(c)) {
+                return None;
+            }
+            if previous.contains(':') {
+                continue;
+            }
+            if !previous.starts_with(char::is_uppercase) || !previous.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                return None;
+            }
+            let base = previous.strip_suffix(stem).unwrap_or(previous);
+            return Some(format!("{base}{stem}.{extension}:{lines}"));
+        }
+        None
     }
 
     fn try_resolve(&self, text: &str, cx: &App) -> Option<SharedString> {
@@ -4613,6 +4642,24 @@ impl AgentCodeSpanResolver {
             }
         }
 
+        // Defer filename-only searches to the click, not Markdown layout.
+        if candidate_path.file_name() == Some(candidate_path.as_os_str())
+            && (candidate_path.extension().is_some() || candidate_path.to_string_lossy().ends_with('…'))
+            && let Some(row) = path_with_position.row.filter(|row| *row > 0)
+        {
+            let name = candidate_path.to_str()?;
+            if name.contains(['#', '%', ':', '?']) {
+                return None;
+            }
+            let suffix = if let Some(range) = line_range {
+                format!("-L{}", range.end() + 1)
+            } else if let Some(column) = path_with_position.column {
+                format!("C{column}")
+            } else {
+                String::new()
+            };
+            return Some(format!("{name}#L{row}{suffix}").into());
+        }
         None
     }
 
@@ -4654,9 +4701,18 @@ impl AgentCodeSpanResolver {
         let Some(colon) = text.rfind(':') else {
             return (text.to_owned(), None);
         };
-        let Some((start, end)) = text[colon + 1..].split_once('-') else {
+        let mut ranges = text[colon + 1..].split(',');
+        let Some((start, end)) = ranges.next().and_then(|range| range.split_once('-')) else {
             return (text.to_owned(), None);
         };
+        for extra in ranges {
+            let valid = extra.trim().split_once('-').is_some_and(|(start, end)| {
+                matches!((start.parse::<u32>(), end.parse::<u32>()), (Ok(a), Ok(b)) if a > 0 && b >= a)
+            });
+            if !valid {
+                return (text.to_owned(), None);
+            }
+        }
         let (Ok(first), Ok(last)) = (start.parse::<u32>(), end.parse::<u32>()) else {
             return (text.to_owned(), None);
         };
@@ -4763,6 +4819,9 @@ impl AgentCodeSpanResolver {
         }
 
         let path = PathWithPosition::parse_str(text).path;
+        if text.contains("...:") || text.contains("…:") {
+            return true;
+        }
         let path_text = path.to_string_lossy();
         if path_text.contains('/') || path_text.contains('\\') {
             return true;
@@ -6462,6 +6521,20 @@ pub(crate) mod tests {
         });
     }
 
+    #[test]
+    fn test_chat_abbreviated_command_links() {
+        let expand = AgentCodeSpanResolver::expand_short_filename;
+        assert_eq!(
+            expand("...Validator.cs:8-12", "1. `SaveWidgetCommand` — `").as_deref(),
+            Some("SaveWidgetCommandValidator.cs:8-12")
+        );
+        assert_eq!(
+            expand("...Command.cs:21-25", "`SaveWidgetCommand` — `...Validator.cs:8-12` + `").as_deref(),
+            Some("SaveWidgetCommand.cs:21-25")
+        );
+        assert!(expand("...Command.cs:10", "`OtherCommand`\nNext item: `").is_none());
+    }
+
     #[gpui::test]
     async fn test_agent_code_span_resolver_resolves_worktree_paths(cx: &mut TestAppContext) {
         init_test(cx);
@@ -6515,6 +6588,16 @@ pub(crate) mod tests {
             }
         );
 
+        for (span, target) in [
+            ("main.rs:26-53", "main.rs#L26-L53"),
+            ("WidgetStore.cs:4-7,16-22", "WidgetStore.cs#L4-L7"),
+            ("ExportWidget...:9-14", "ExportWidget...#L9-L14"),
+            ("ImportWidget…:18-24", "ImportWidget…#L18-L24"),
+            ("main.rs:12", "main.rs#L12"),
+            ("main.rs:12:3", "main.rs#L12C3"),
+        ] {
+            assert_eq!(cx.update(|cx| resolver.try_resolve(span, cx)).as_deref(), Some(target));
+        }
         assert!(cx.update(|cx| resolver.try_resolve("String", cx)).is_none());
         assert!(
             cx.update(|cx| resolver.try_resolve("does/not/exist.rs", cx))
@@ -6562,14 +6645,14 @@ pub(crate) mod tests {
                 "core": {
                     "src": {
                         "Events": {
-                            "Epgu": { "EpguApplicant.cs": "" }
+                            "Widgets": { "WidgetCreated.cs": "" }
                         }
                     }
                 },
                 "other": {
                     "src": {
                         "Events": {
-                            "Epgu": { "EpguApplicant.cs": "" }
+                            "Widgets": { "WidgetCreated.cs": "" }
                         }
                     }
                 },
@@ -6582,25 +6665,25 @@ pub(crate) mod tests {
         let resolver = cx.update(|cx| AgentCodeSpanResolver::new(&project.downgrade(), cx));
 
         let uri = cx
-            .update(|cx| resolver.try_resolve("core/.../Epgu/EpguApplicant.cs", cx))
+            .update(|cx| resolver.try_resolve("core/.../Widgets/WidgetCreated.cs", cx))
             .expect("expected elided path to resolve");
         assert_eq!(
             MentionUri::parse(&uri, PathStyle::local()).unwrap(),
             MentionUri::File {
                 abs_path: PathBuf::from(util::path!(
-                    "/project/core/src/Events/Epgu/EpguApplicant.cs"
+                    "/project/core/src/Events/Widgets/WidgetCreated.cs"
                 )),
             }
         );
 
         let uri = cx
-            .update(|cx| resolver.try_resolve("core/.../Events/Epgu/EpguApplicant.cs:7", cx))
+            .update(|cx| resolver.try_resolve("core/.../Events/Widgets/WidgetCreated.cs:7", cx))
             .expect("expected elided path with a line to resolve");
         assert_eq!(
             MentionUri::parse(&uri, PathStyle::local()).unwrap(),
             MentionUri::Selection {
                 abs_path: Some(PathBuf::from(util::path!(
-                    "/project/core/src/Events/Epgu/EpguApplicant.cs"
+                    "/project/core/src/Events/Widgets/WidgetCreated.cs"
                 ))),
                 line_range: 6..=6,
                 column: None,
@@ -6614,13 +6697,13 @@ pub(crate) mod tests {
         );
 
         assert!(
-            cx.update(|cx| resolver.try_resolve(".../Events/Epgu/EpguApplicant.cs", cx))
+            cx.update(|cx| resolver.try_resolve(".../Events/Widgets/WidgetCreated.cs", cx))
                 .is_none(),
             "ambiguous elided paths keep the span plain"
         );
 
         assert!(
-            cx.update(|cx| resolver.try_resolve("core/.../.../EpguApplicant.cs", cx))
+            cx.update(|cx| resolver.try_resolve("core/.../.../WidgetCreated.cs", cx))
                 .is_none(),
             "multiple elisions are not resolved"
         );

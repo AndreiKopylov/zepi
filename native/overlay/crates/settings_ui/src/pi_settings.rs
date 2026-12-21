@@ -5,7 +5,10 @@ use gpui::{Context, Entity, IntoElement, MouseButton, Render, Window};
 use serde_json::{Value, json};
 use ui::{Checkbox, ContextMenu, DropdownMenu, DropdownStyle, Switch, Tooltip, ToggleState, prelude::*};
 
+mod subagents;
+
 pub(crate) mod sections {
+    pub(crate) const SUBAGENTS: &str = "subagents";
     pub(crate) const GENERAL: &str = "general";
     pub(crate) const MODELS: &str = "models";
     pub(crate) const TOOLS: &str = "tools";
@@ -17,6 +20,7 @@ pub(crate) mod sections {
 pub(crate) struct PiSettingsView {
     data: Option<Value>,
     section: &'static str,
+    role: Option<subagents::RoleForm>,
     scroll_handle: gpui::ScrollHandle,
     provider: String,
     model: String,
@@ -73,7 +77,7 @@ fn input(placeholder: &str, masked: bool, window: &mut Window, cx: &mut Context<
 impl PiSettingsView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
-            data: None, section: sections::GENERAL, scroll_handle: gpui::ScrollHandle::new(), provider: String::new(), model: String::new(), thinking: "off".into(),
+            data: None, role: None, section: sections::GENERAL, scroll_handle: gpui::ScrollHandle::new(), provider: String::new(), model: String::new(), thinking: "off".into(),
             enabled_open: HashSet::new(), import_confirm: false,
             default_tools: input("Leave blank to use Zepi defaults", false, window, cx),
             http_proxy: input("HTTP(S) proxy URL; leave blank to keep", true, window, cx), http_proxy_expected: Value::Null,
@@ -196,6 +200,10 @@ impl PiSettingsView {
                         }
                         view.notice = match operation.as_str() {
                             "status" => model_catalog_notice,
+                            "subagent-save" | "subagent-remove" | "subagent-policy" => {
+                                view.role = None;
+                                "Saved. Changes apply to the next delegation; running agents are unchanged.".into()
+                            }
                             "theme" | "theme-status" => {
                                 cx.refresh_windows();
                                 if operation == "theme" { "Color theme saved.".into() } else { String::new() }
@@ -543,6 +551,7 @@ impl PiSettingsView {
                                 view.request(json!({"operation":"theme", "theme":value, "expected":expected}), window, cx);
                             }
                             "pi-custom-api" => view.custom_api = value.clone(),
+                            key if key.starts_with("delegation-") => view.select_delegation(key, &value, window, cx),
                             _ => {}
                         }
                         cx.notify();
@@ -576,6 +585,7 @@ impl Render for PiSettingsView {
             .child(v_flex().id("zepi-pi-settings").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll_handle).px_8().pb_12().gap_4()
             .child(match self.section {
                 sections::MODELS => self.models_page(window, cx),
+                sections::SUBAGENTS => self.subagents_page(window, cx),
                 sections::TOOLS => self.tools_page(cx),
                 sections::MCP => self.mcp_page(cx),
                 sections::SKILLS => self.skills_page(window, cx),
@@ -589,6 +599,7 @@ impl PiSettingsView {
     fn header_text(&self) -> String {
         match self.section {
             sections::MODELS => "Models and providers".to_owned(),
+            sections::SUBAGENTS => "Subagents".to_owned(),
             sections::TOOLS => "Default tools".to_owned(),
             sections::MCP => "MCP servers".to_owned(),
             sections::SKILLS => "Skills".to_owned(),
@@ -602,6 +613,7 @@ impl PiSettingsView {
 
     fn default_hint(&self) -> &'static str {
         match self.section {
+            sections::SUBAGENTS => "Roles are shared with /agents. Strategy and available roles refresh on the next prompt.",
             sections::MODELS => "Defaults apply to new tasks; an open task keeps its model until you reselect it.",
             sections::TOOLS => "Tool defaults apply to new tasks; /reload adds them to an open task.",
             sections::MCP => "mcp.json changes apply to new tasks; an open task picks them up after /reload.",
@@ -1735,6 +1747,15 @@ pub(crate) fn render_pi_appearance_page(
     cx: &mut Context<crate::SettingsWindow>,
 ) -> gpui::AnyElement {
     render_page(settings, sections::APPEARANCE, cx)
+}
+
+pub(crate) fn render_pi_subagents_page(
+    settings: &crate::SettingsWindow,
+    _: &gpui::ScrollHandle,
+    _: &mut Window,
+    cx: &mut Context<crate::SettingsWindow>,
+) -> gpui::AnyElement {
+    render_page(settings, sections::SUBAGENTS, cx)
 }
 
 pub(crate) fn render_pi_skills_page(

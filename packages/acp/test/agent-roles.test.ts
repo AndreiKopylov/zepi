@@ -57,9 +57,8 @@ test("role removal supports cancellation, concurrent edit protection and built-i
     await writeFile(join(dir, "agents", "worker.md"), role.replace("name: audit", "name: worker"));
     await manageAgentRoles(dir, "reset worker", {confirm: async () => true} as unknown as ExtensionUIContext);
     const worker = (await discoverAgentRoles(dir)).roles.find(r => r.name === "worker");
-    assert.ok(worker?.tools.includes("write"));
-    assert.ok(worker?.tools.includes("extensions"));
-    assert.ok(worker?.tools.includes("mcp"));
+    assert.deepEqual(worker?.tools, ["inherit"]);
+    assert.throws(() => parseAgentRole(role.replace(/tools: .*/, "tools: [inherit, write]")), /inherit alone/);
     await assert.rejects(manageAgentRoles(dir, "delete worker", {confirm: async () => true} as unknown as ExtensionUIContext), /no custom/);
   } finally {await rm(dir, {recursive: true, force: true});}
 });

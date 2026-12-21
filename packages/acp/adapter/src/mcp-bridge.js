@@ -353,38 +353,44 @@ function writeCache(path, data) {
     try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(data)); } catch { /* best effort */ }
 }
 
-function makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache) {
-    let real;
-    let connecting;
+function makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache, initial) {
+    let real = initial;
+    let connecting = initial && Promise.resolve(initial);
+    let closed = false;
     let toolsChangedHandler;
     let disabledHandler;
-    let lastUsed = Date.now();
     let active = 0;
     let idleTimer;
     const idleMs = 15 * 60_000;
     let failures = 0, openUntil = 0;
     const arm = () => {
-        if (server.name === "browse") return;
-        clearTimeout(idleTimer);
+        if (closed || active || !real) return;
         idleTimer = setTimeout(() => {
-            if (active > 0 || Date.now() - lastUsed < idleMs) { arm(); return; }
-            if (real) { const r = real; real = undefined; connecting = undefined; void r.close().catch(() => undefined); }
+            const idle = real;
+            real = connecting = undefined;
+            void idle.close().catch(() => undefined);
         }, idleMs);
         idleTimer.unref?.();
     };
+    arm();
     const ensure = () => {
+        if (closed) return Promise.reject(new Error("MCP connection closed"));
         if (Date.now() < openUntil)
             return Promise.reject(new Error(`MCP server "${server.name}" is unavailable (circuit open); retrying after cooldown`));
         connecting ??= (async () => {
             try {
                 const handle = await connectDefaultMcpClient(server, signal, timeoutMs, sleep, binding);
+                if (closed) {
+                    await handle.close();
+                    throw new Error("MCP connection closed");
+                }
                 real = handle;
                 if (toolsChangedHandler) handle.setToolsChangedHandler(toolsChangedHandler);
                 if (disabledHandler) handle.setDisabledHandler(disabledHandler);
-                lastUsed = Date.now(); arm();
                 try {
                     const listed = await handle.listTools(undefined, signal, timeoutMs);
-                    writeCache(path, { tools: listed.tools, instructions: handle.getInstructions?.() });
+                    cache = { tools: listed.tools, instructions: handle.getInstructions?.() };
+                    writeCache(path, cache);
                 } catch { /* keep old cache */ }
                 failures = 0; openUntil = 0;
                 return handle;
@@ -397,18 +403,29 @@ function makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache) 
         })();
         return connecting;
     };
-    const delegate = (method) => async (...args) => (await ensure())[method](...args);
+    const delegate = (method) => async (...args) => {
+        clearTimeout(idleTimer);
+        active++;
+        try { return await (await ensure())[method](...args); }
+        finally { active--; arm(); }
+    };
     return {
-        async listTools() { return { tools: cache.tools, nextCursor: undefined, raw: { tools: cache.tools } }; },
-        async callTool(...args) {
-            active++; lastUsed = Date.now();
-            try { return await delegate("callTool")(...args); }
-            finally { active--; lastUsed = Date.now(); arm(); }
+        async listTools(...args) {
+            if (!cache || (server.name === "browse" && real)) {
+                const listed = await delegate("listTools")(...args);
+                if (!args[0] && !listed.nextCursor) {
+                    cache = { tools: listed.tools, instructions: real?.getInstructions?.() };
+                    writeCache(path, cache);
+                }
+                return listed;
+            }
+            return { tools: cache.tools, nextCursor: undefined, raw: { tools: cache.tools } };
         },
-        ping: async (...a) => { if (real) await real.ping(...a); },
-        getCapabilities: () => ({ tools: { listChanged: true } }),
-        getInstructions: () => cache.instructions,
-        setLoggingLevel: async (...a) => { if (real) await real.setLoggingLevel(...a); },
+        callTool: delegate("callTool"),
+        ping: async (...a) => { if (real) await delegate("ping")(...a); },
+        getCapabilities: () => real?.getCapabilities() ?? { tools: { listChanged: true } },
+        getInstructions: () => real?.getInstructions?.() ?? cache?.instructions,
+        setLoggingLevel: async (...a) => { if (real) await delegate("setLoggingLevel")(...a); },
         listResources: delegate("listResources"),
         listResourceTemplates: delegate("listResourceTemplates"),
         readResource: delegate("readResource"),
@@ -423,6 +440,7 @@ function makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache) 
         jsonSchemaValidator: new AjvJsonSchemaValidator(),
         closeIsBounded: true,
         async close() {
+            closed = true;
             clearTimeout(idleTimer);
             if (real) await real.close();
         },
@@ -435,6 +453,7 @@ export async function connectManagedMcpClient(directory, server, signal, timeout
     const cache = readCache(path);
     if (cache) return makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache);
     const handle = await connectDefaultMcpClient(server, signal, timeoutMs, sleep, binding);
+    if (server.name === "browse") return makeLazyHandle(server, path, signal, timeoutMs, sleep, binding, cache, handle);
     try {
         const listed = await handle.listTools(undefined, signal, timeoutMs);
         writeCache(path, { tools: listed.tools, instructions: handle.getInstructions?.() });

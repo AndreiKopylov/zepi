@@ -25,6 +25,48 @@ async function fixture(t) {
   return {target,source,put,get,config,bridge:createPiSettings(target,source)};
 }
 
+test("subagent shell choices follow resolved pi defaults, not the host platform", async t => {
+  const {bridge} = await fixture(t);
+  let expected = null;
+  for (const [tools, shells] of [
+    [["-bash", "+powershell"], ["powershell"]],
+    [["bash"], ["bash"]],
+    [["bash", "powershell"], ["bash", "powershell"]],
+    [["power*"], ["powershell"]],
+    [[], []],
+  ]) {
+    const status = await bridge.execute({operation:"tool-defaults", tools, expected});
+    assert.deepEqual(status.subagents.tools.filter(t => t === "bash" || t === "powershell"), shells);
+    expected = tools;
+  }
+});
+
+test("subagent settings share Markdown roles, check revisions and validate limits and thinking", async t => {
+  const {bridge, target} = await fixture(t);
+  const initial = (await bridge.status()).subagents;
+  assert.equal(initial.policy.strategy, "auto");
+  assert.ok(!initial.tools.includes("subagent"));
+  assert.ok(initial.tools.includes("bash"));
+  const worker = initial.roles.find(r => r.name === "worker");
+  const save = {operation:"subagent-save", expected:null, value:{...worker, enabled:false,
+    model:"zepi-fixture/test-model", thinking:"off", tools:["read", "mcp:docs"]}};
+  const updated = (await bridge.execute(save)).subagents.roles.find(r => r.name === "worker");
+  assert.equal(updated.enabled, false);
+  assert.deepEqual(updated.tools, save.value.tools);
+  assert.match(await readFile(join(target, "agents", "worker.md"), "utf8"), /enabled: false/);
+  await assert.rejects(bridge.execute(save), /changed while/);
+  await assert.rejects(bridge.execute({...save, expected:updated.revision, value:{...save.value, enabled:true, thinking:"high"}}), /Unsupported thinking/);
+  const reset = await bridge.execute({operation:"subagent-remove", name:"worker", expected:updated.revision});
+  assert.deepEqual(reset.subagents.roles.find(r => r.name === "worker"), worker);
+  const value = {strategy:"manual", parallel:1, depth:2};
+  const policy = {operation:"subagent-policy", expected:null, value};
+  await assert.rejects(bridge.execute({...policy, value:{...value, parallel:0}}), /Invalid delegation/);
+  const saved = (await bridge.execute(policy)).subagents.policy;
+  assert.equal(saved.strategy, "manual");
+  assert.equal(saved.depth, undefined);
+  await assert.rejects(bridge.execute(policy), /changed while/);
+});
+
 test("defaults roundtrip uses pi model validation and preserves unrelated settings", async t => {
   const f=await fixture(t);
   const result=await f.bridge.execute({operation:"defaults",provider:"zepi-fixture",model:"test-model",thinking:"off"});

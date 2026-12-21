@@ -53,6 +53,10 @@ impl MarkColor {
         })
         .into()
     }
+
+    fn highlight(self, active: bool) -> gpui::Hsla {
+        self.paint().opacity(if active { 0.34 } else { 0.20 })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -118,6 +122,10 @@ struct ResolvedBookmark {
     span: Rc<Cell<Option<(Pixels, Pixels)>>>,
 }
 
+fn bookmark_offset(top: Pixels) -> Pixels {
+    (top - px(12.)).max(px(0.))
+}
+
 fn bookmark_top_in_range(
     item: gpui::Bounds<Pixels>,
     visible_y: Range<Pixels>,
@@ -150,7 +158,7 @@ pub(super) struct ChatBookmarks {
     resolved: Vec<ResolvedBookmark>,
     pinned: Option<Anchor>,
     current: Option<Anchor>,
-    pending_prompt_jump: Option<Anchor>,
+    pending_jump: Option<Anchor>,
 }
 
 impl ChatBookmarks {
@@ -461,14 +469,11 @@ impl ThreadView {
                 continue;
             };
             let active = Some(anchor) == self.chat_bookmarks.current.as_ref();
-            let jump = (Some(anchor) == self.chat_bookmarks.pending_prompt_jump.as_ref())
+            let jump = (Some(anchor) == self.chat_bookmarks.pending_jump.as_ref())
                 .then(|| anchor.clone());
             highlights.push((
                 anchor.range.clone(),
-                mark.bookmark
-                    .color
-                    .paint()
-                    .opacity(if active { 0.58 } else { 0.38 }),
+                mark.bookmark.color.highlight(active),
             ));
             spans.push((
                 anchor.range.start,
@@ -525,7 +530,6 @@ impl ThreadView {
                     let Some(item) = list.bounds_for_item(entry) else {
                         return;
                     };
-                    let viewport = list.viewport_bounds();
                     let mut redraw = false;
                     let mut jump = None;
                     for (span, pending, edges) in spans {
@@ -533,31 +537,11 @@ impl ThreadView {
                             edges.map(|(top, bottom)| (top - item.top(), bottom - item.top()));
                         redraw |= span.replace(offsets) != offsets;
                         if let Some((anchor, (top, _))) = pending.zip(offsets) {
-                            let y = item.top() + top;
-                            let offset = (!(viewport.top() <= y && y < viewport.bottom()))
-                                .then(|| (top - px(12.)).max(px(0.)));
-                            jump = Some((anchor, offset));
+                            jump = Some((anchor, top));
                         }
                     }
                     if redraw || jump.is_some() {
-                        cx.defer(move |cx| {
-                            view.update(cx, |view, cx| {
-                                if let Some((anchor, offset)) = jump
-                                    && view.chat_bookmarks.pending_prompt_jump.as_ref()
-                                        == Some(&anchor)
-                                {
-                                    view.chat_bookmarks.pending_prompt_jump = None;
-                                    if let Some(offset_in_item) = offset {
-                                        view.list_state.scroll_to(ListOffset {
-                                            item_ix: entry,
-                                            offset_in_item,
-                                        });
-                                    }
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        });
+                        Self::defer_bookmark_layout(view, entry, jump, cx);
                     }
                 },
             )
@@ -567,6 +551,29 @@ impl ThreadView {
             .size_full()
             .into_any_element(),
         )
+    }
+
+    fn defer_bookmark_layout(
+        view: WeakEntity<Self>,
+        entry: usize,
+        jump: Option<(Anchor, Pixels)>,
+        cx: &mut App,
+    ) {
+        cx.defer(move |cx| {
+            view.update(cx, |view, cx| {
+                if let Some((anchor, top)) = jump
+                    && view.chat_bookmarks.pending_jump.as_ref() == Some(&anchor)
+                {
+                    view.chat_bookmarks.pending_jump = None;
+                    view.list_state.scroll_to(ListOffset {
+                        item_ix: entry,
+                        offset_in_item: bookmark_offset(top),
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     pub(super) fn with_chat_bookmark_highlights(
@@ -589,21 +596,19 @@ impl ThreadView {
                 spans.push((
                     target.span.clone(),
                     !active && anchor == self.chat_bookmarks.pinned.as_ref(),
+                    (anchor == self.chat_bookmarks.pending_jump.as_ref())
+                        .then(|| target.bookmark.anchor.clone()),
                 ));
                 (
                     target.bookmark.anchor.range.clone(),
-                    target
-                        .bookmark
-                        .color
-                        .paint()
-                        .opacity(if active { 0.58 } else { 0.38 }),
+                    target.bookmark.color.highlight(active),
                 )
             })
             .collect();
         if highlights.is_empty() {
             return element;
         }
-        let view = cx.entity().entity_id();
+        let view = cx.weak_entity();
         let list = self.list_state.clone();
         element
             .source_highlights(highlights)
@@ -613,7 +618,8 @@ impl ThreadView {
                 };
                 let viewport = list.viewport_bounds();
                 let mut redraw = false;
-                for ((span, waiting_for_jump), bounds) in spans.iter().zip(layout) {
+                let mut jump = None;
+                for ((span, waiting_for_jump, pending), bounds) in spans.iter().zip(layout) {
                     let offsets =
                         bounds.map(|(top, bottom)| (top - item.top(), bottom - item.top()));
                     redraw |= span.replace(offsets) != offsets
@@ -626,9 +632,12 @@ impl ThreadView {
                                 )
                                 .is_some()
                             }));
+                    if let (Some(anchor), Some((top, _))) = (pending, offsets) {
+                        jump = Some((anchor.clone(), top));
+                    }
                 }
-                if redraw {
-                    cx.defer(move |cx| cx.notify(view));
+                if redraw || jump.is_some() {
+                    Self::defer_bookmark_layout(view.clone(), entry, jump, cx);
                 }
             })
     }
@@ -916,15 +925,7 @@ impl ThreadView {
         {
             self.scroll_to_entry(entry, cx);
         }
-        self.chat_bookmarks.pending_prompt_jump = None;
-        match target {
-            BookmarkTarget::Reply(markdown) => markdown.update(cx, |md, cx| {
-                md.request_autoscroll_to_source_index(anchor.range.start, cx)
-            }),
-            BookmarkTarget::Prompt(_) => {
-                self.chat_bookmarks.pending_prompt_jump = Some(anchor.clone());
-            }
-        }
+        self.chat_bookmarks.pending_jump = Some(anchor.clone());
         cx.notify();
     }
 
@@ -1038,6 +1039,12 @@ impl ThreadView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_bookmark_jump_aligns_fragment_near_top() {
+        assert_eq!(bookmark_offset(px(820.)), px(808.));
+        assert_eq!(bookmark_offset(px(5.)), px(0.));
+    }
 
     #[test]
     fn test_prompt_marks_exclude_attachment_ranges() {
