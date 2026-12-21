@@ -9146,6 +9146,16 @@ fn ai_page(_: &App) -> SettingsPage {
                 render: crate::pi_settings::render_pi_mcp_page,
             }),
             SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Subagents".into(),
+                r#type: Default::default(),
+                json_path: Some("ai.pi.subagents"),
+                description: Some("Delegation strategy, agent roles, models and tools.".into()),
+                search_aliases: &["ai", "pi", "subagents", "delegation", "roles", "thinking", "effort"],
+                in_json: false,
+                files: USER,
+                render: crate::pi_settings::render_pi_subagents_page,
+            }),
+            SettingsPageItem::SubPageLink(SubPageLink {
                 title: "Skills".into(),
                 r#type: Default::default(),
                 json_path: Some("ai.providers"),

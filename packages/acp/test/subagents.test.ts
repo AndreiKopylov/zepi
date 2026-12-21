@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { client, methods, type ClientConnection, type SessionNotification } from "@agentclientprotocol/sdk";
 import { startZepiAgent } from "../src/server.ts";
-import { SUBAGENT_RUN } from "../src/subagents.ts";
+import { delegationPrompt, SUBAGENT_RUN } from "../src/subagents.ts";
 import { call, declaredTools, fixtureModel, lastToolText, type FixtureStep } from "./fixture-model.ts";
 import { createExtensionCenter } from "../../runtime/src/pi/extensions.mjs";
 import {policyRemote} from './fixture-mcp-policy.ts';
@@ -62,6 +62,36 @@ async function harness(steps: FixtureStep[], runHooks: {prepare?: (cwd: string) 
     dispose: async () => {await server.agent.dispose(); connection.close(); server.connection.close(); await rm(cwd, {recursive: true, force: true});},
   };
 }
+
+test("strategy changes refresh an open task and disabled roles cannot run", {timeout:30_000}, async () => {
+  const h = await harness([
+    context => { assert.ok(!declaredTools(context).includes("subagent")); return "Disabled"; },
+    context => {
+      assert.ok(declaredTools(context).includes("subagent"));
+      assert.match(JSON.stringify(context), /Inspect public interfaces/);
+      return call("subagent", {agent:"scout", task:"Inspect source.ts"});
+    },
+    context => {
+      const result = context.messages.findLast(m => m.role === "toolResult" && m.toolName === "subagent");
+      assert.ok(result?.role === "toolResult" && result.isError);
+      assert.match(JSON.stringify(result.content), /Unknown global agent: scout/);
+      return "Blocked";
+    },
+  ]);
+  try {
+    const file = join(h.cwd, "subagents.json");
+    await writeFile(file, JSON.stringify({strategy:"off", parallel:1, depth:1}));
+    await h.prompt("First turn");
+    await mkdir(join(h.cwd, "agents"), {recursive:true});
+    await writeFile(join(h.cwd, "agents", "scout.md"), "---\nname: scout\ndescription: Disabled scout\nenabled: false\n---\nRead only.");
+    await writeFile(join(h.cwd, "agents", "api.md"), "---\nname: api\ndescription: Inspect public interfaces\n---\nRead only.");
+    await writeFile(file, JSON.stringify({strategy:"proactive", parallel:1, depth:1}));
+    assert.doesNotMatch(await delegationPrompt(h.cwd), /Disabled scout/);
+    await h.prompt("Second turn");
+    assert.equal(h.runs.length, 0);
+    assert.equal(h.requests(), 3);
+  } finally { await h.dispose(); }
+});
 
 test('child roles select native tools independently of empty parent defaults', {timeout:30_000}, async () => {
   const h = await harness([
@@ -289,21 +319,40 @@ test("chain passes verified output forward and blocks later steps after failure"
   } finally {await h.dispose();}
 });
 
-test("worker delegates a nested review while read-only roles cannot write", {timeout: 30_000}, async () => {
+test("worker inherits active pi tools without nested delegation", {timeout:30_000}, async () => {
+  const shell = "powershell";
+  let parent: string[] = [];
   const h = await harness([
-    () => call("subagent", {agent: "worker", task: "Delegate review"}),
-    () => call("subagent", {agent: "reviewer", task: "Try a forbidden write"}),
-    () => call("write", {path: "source.ts", content: "should not be written"}),
-    context => {assert.match(JSON.stringify(context.messages), /not (enabled|found|available)|Unknown tool/i); return "No write performed.";},
-    context => {assert.match(lastToolText(context, "subagent"), /No write performed/); return "Review collected.";},
-    context => {assert.match(lastToolText(context, "subagent"), /Review collected/); return "Nested review done.";},
-  ]);
-  try {
-    assert.equal((await h.prompt("Delegate implementation review.")).stopReason, "end_turn");
-    assert.equal(h.runs.length, 2);
-    assert.equal(h.runs[1]?.parentSessionId, h.runs[0]?.childSessionId);
-    assert.equal(h.writes(), 0);
-  } finally {await h.dispose();}
+    context => {
+      parent = declaredTools(context).filter(name => name !== "subagent").sort();
+      assert.ok(parent.includes(shell) && !parent.includes("grep"));
+      return call("subagent", {agent:"worker", task:"Inspect tools"});
+    },
+    context => {
+      assert.deepEqual(declaredTools(context).sort(), parent);
+      return "Tools verified";
+    },
+    context => { assert.match(lastToolText(context, "subagent"), /Tools verified/); return "Done"; },
+  ], {prepare: async cwd => {
+    const path = join(cwd, "settings.json");
+    await writeFile(path, JSON.stringify({...JSON.parse(await readFile(path, "utf8")), defaultTools:["read", "ls", shell, "codemode"]}));
+  }});
+  try { await h.prompt("Inspect tools"); assert.equal(h.runs.length, 1); }
+  finally { await h.dispose(); }
+});
+
+test("old depth and role settings cannot enable nested delegation", {timeout: 30_000}, async () => {
+  const h = await harness([
+    () => call("subagent", {agent: "worker", task: "Inspect tools"}),
+    context => { assert.ok(!declaredTools(context).includes("subagent")); return "No nesting"; },
+    context => { assert.match(lastToolText(context, "subagent"), /No nesting/); return "Done"; },
+  ], {prepare: async cwd => {
+    await writeFile(join(cwd, "subagents.json"), JSON.stringify({strategy:"auto", parallel:4, depth:3}));
+    await mkdir(join(cwd, "agents"));
+    await writeFile(join(cwd, "agents/worker.md"), "---\nname: worker\ndescription: Legacy worker\ntools: [read, subagent]\n---\nInspect tools.");
+  }});
+  try { await h.prompt("Delegate inspection"); assert.equal(h.runs.length, 1); }
+  finally {await h.dispose();}
 });
 
 test("an explicit user follow-up continues the same child and records its result in the parent", {timeout: 30_000}, async () => {

@@ -2890,8 +2890,10 @@ impl ThreadView {
             Some("Thread copy commands do not accept attachments")
         } else if command == "/clone" && !argument.is_empty() {
             Some("Usage: /clone (no arguments)")
-        } else if thread.status() != ThreadStatus::Idle {
-            Some("Wait for the current run to finish before copying the thread")
+        } else if thread.status() != ThreadStatus::Idle
+            && !(thread.status() == ThreadStatus::Generating && command == "/fork" && !argument.is_empty())
+        {
+            Some("Wait for the current run to finish or use Fork from Here on a saved message")
         } else if thread.is_draft_thread() || thread.parent_session_id().is_some() {
             Some("Only saved pi threads can be copied")
         } else {
@@ -16156,6 +16158,75 @@ fn is_end_of_editor_visible(editor: &mut Editor, cx: &mut Context<Editor>) -> bo
     scroll_top + visible_line_count >= last_row + 1.0 - SCROLL_POSITION_TOLERANCE
 }
 
+fn chat_filename_matches(pattern: &str, filename: &str) -> bool {
+    if filename == pattern {
+        return true;
+    }
+    let Some((prefix, suffix)) = pattern.split_once("...").or_else(|| pattern.split_once('…')) else {
+        return false;
+    };
+    prefix.len() + suffix.len() >= 4
+        && filename.len() > prefix.len() + suffix.len()
+        && filename.starts_with(prefix)
+        && filename.ends_with(suffix)
+}
+
+async fn resolve_chat_filename(
+    name: PathBuf,
+    project: &WeakEntity<Project>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<ProjectPath> {
+    let trees = project.read_with(cx, |project, cx| {
+        project.visible_worktrees(cx).map(|tree| {
+            let tree = tree.read(cx);
+            (tree.id(), tree.abs_path(), tree.snapshot())
+        }).collect::<Vec<_>>()
+    }).ok()?;
+    let mut matches = cx.background_spawn(async move {
+        let name = name.to_string_lossy();
+        let mut matches = Vec::new();
+        for (worktree_id, root, snapshot) in trees {
+            for entry in snapshot.files(false, 0) {
+                let path = entry.path.as_std_path();
+                if path.file_name().and_then(OsStr::to_str)
+                    .is_some_and(|file| chat_filename_matches(&name, file))
+                {
+                    matches.push((root.join(path), ProjectPath { worktree_id, path: entry.path.clone() }));
+                }
+            }
+        }
+        matches.sort_by(|a, b| a.0.cmp(&b.0));
+        matches
+    }).await;
+    if matches.len() <= 1 {
+        return matches.pop().map(|(_, path)| path);
+    }
+    let mut pages = matches.chunks(5).peekable();
+    while let Some(page) = pages.next() {
+        let mut labels = Vec::new();
+        let mut details = Vec::new();
+        for (index, (path, _)) in page.iter().enumerate() {
+            labels.push((index + 1).to_string());
+            details.push(format!("{}. {}", index + 1, path.display()));
+        }
+        if pages.peek().is_some() {
+            labels.push("More".into());
+        }
+        labels.push("Cancel".into());
+        let answer = cx.update(|window, cx| {
+            let buttons = labels.iter().map(String::as_str).collect::<Vec<_>>();
+            window.prompt(gpui::PromptLevel::Info, "Which file should open?", Some(&details.join("\n")), &buttons, cx)
+        }).ok()?.await.ok()?;
+        if answer == labels.len() - 1 {
+            return None;
+        }
+        if let Some((_, path)) = page.get(answer) {
+            return Some(path.clone());
+        }
+    }
+    None
+}
+
 pub(crate) fn open_link(
     url: SharedString,
     workspace: &WeakEntity<Workspace>,
@@ -16227,6 +16298,12 @@ pub(crate) fn open_link(
                 .spawn(cx, async move |cx| {
                     let mut target = None;
                     let mut failures = Vec::new();
+                    let short_link = candidates.iter().find_map(|(path, point)| {
+                        let point = (*point)?;
+                        (path.file_name() == Some(path.as_os_str())
+                            && (path.extension().is_some() || path.to_string_lossy().ends_with('…')))
+                            .then(|| (path.clone(), point))
+                    });
                     'resolve: for (path, point) in candidates {
                         let Ok(project_path) = project.read_with(cx, |project, cx| {
                             project_path_for_file_link(project, &path, cx)
@@ -16288,6 +16365,15 @@ pub(crate) fn open_link(
                             target = Some((resolved_path, point));
                             break 'resolve;
                         }
+                    }
+                    if target.is_none() && let Some((name, point)) = short_link {
+                        let Some(project_path) = resolve_chat_filename(name, &project, cx).await else {
+                            return Ok(());
+                        };
+                        target = Some((
+                            ResolvedPath::ProjectPath { project_path, is_dir: false },
+                            Some(point),
+                        ));
                     }
                     let Some((target, point)) = target else {
                         let details = if failures.is_empty() {
@@ -16942,6 +17028,50 @@ mod tests {
                 .expect("file should be open");
             assert!(*active.path == *"src/main.rs");
         });
+    }
+
+    #[test]
+    fn test_chat_filename_ellipsis() {
+        assert!(chat_filename_matches("ExportWidget...", "ExportWidgetCommand.cs"));
+        assert!(chat_filename_matches("ImportWidget…", "ImportWidgetCommand.cs"));
+        assert!(chat_filename_matches("...Validator.cs", "SaveWidgetCommandValidator.cs"));
+        assert!(!chat_filename_matches("Foo.cs", "NotFoo.cs"));
+        assert!(!chat_filename_matches("...", "Foo.cs"));
+    }
+
+    #[gpui::test]
+    async fn test_chat_filename_link_disambiguation(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({"a": {"Foo.cs": "first\nsecond", "Bar.cs": "one\ntwo"},
+                   "b": {"Foo.cs": "first\nsecond"}}),
+        ).await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (multi, cx) = cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi.read_with(cx, |mw, _| mw.workspace().clone());
+        for (url, choice, expected) in [
+            ("Bar.cs#L2", None, "a/Bar.cs"),
+            ("Foo.cs#L2-L3", Some("Cancel"), "a/Bar.cs"),
+            ("Foo.cs#L2-L3", Some("2"), "b/Foo.cs"),
+        ] {
+            multi.update_in(cx, |_, window, cx| open_link(url.into(), &workspace.downgrade(), window, cx));
+            cx.run_until_parked();
+            if let Some(choice) = choice {
+                cx.simulate_prompt_answer(choice);
+                cx.run_until_parked();
+            }
+            let editor = workspace.read_with(cx, |workspace, cx| {
+                let item = workspace.active_item(cx).unwrap();
+                assert!(*item.project_path(cx).unwrap().path == *expected);
+                item.downcast::<Editor>().unwrap()
+            });
+            editor.update_in(cx, |editor, window, cx| {
+                let snapshot = editor.snapshot(window, cx);
+                assert_eq!(editor.selections.newest::<Point>(&snapshot).head().row, 1);
+            });
+        }
     }
 
     #[gpui::test]

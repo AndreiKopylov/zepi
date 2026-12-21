@@ -364,7 +364,7 @@ impl EntryViewState {
                 } else {
                     let source_blocks = source_blocks.to_vec();
                     let state = cx.weak_entity();
-                    let fork_thread = (self.agent_id.as_ref() == "zepi-pi" && acp_thread.parent_session_id().is_none())
+                    let fork_thread = (self.agent_id.as_ref() == "zepi-pi")
                         .then(|| thread.downgrade());
                     let message_editor = cx.new(|cx| {
                         let mut editor = MessageEditor::new(
@@ -388,11 +388,14 @@ impl EntryViewState {
                         if let Some(thread) = fork_thread {
                             let editor_id = cx.entity().entity_id();
                             editor.extend_context_menu(move |menu, editor, point, snapshot, cx| {
-                                let Some(state) = state.upgrade() else { return (menu, None) };
+                                let disabled = |reason: &str| {
+                                    Some(ContextMenuEntry::new(format!("Fork from Here ({reason})")).disabled(true))
+                                };
+                                let Some(state) = state.upgrade() else { return (menu, disabled("thread unavailable")) };
                                 let state = state.read(cx);
                                 let Some(ix) = state.entries.iter().position(|entry| {
                                     entry.message_editor().is_some_and(|editor| editor.entity_id() == editor_id)
-                                }) else { return (menu, None) };
+                                }) else { return (menu, disabled("message unavailable")) };
                                 let menu = if let Some(view) = state.bookmark_view.as_ref().and_then(WeakEntity::upgrade) {
                                     view.read(cx).prompt_bookmark_menu(
                                         menu, ix, editor, point, snapshot, view.downgrade(), cx,
@@ -400,30 +403,41 @@ impl EntryViewState {
                                 } else {
                                     menu
                                 };
-                                let fork = (|| {
-                                    let thread = thread.upgrade()?;
-                                    let thread = thread.read(cx);
-                                    if thread.status() != ThreadStatus::Idle { return None; }
-                                    let AgentThreadEntry::UserMessage(message) = thread.entries().get(ix)? else { return None; };
-                                    let message_id = match &message.identity {
-                                        MessageIdentity::Legacy(Some(id)) => id.0.to_string(),
-                                        MessageIdentity::Keyed(id) => id.0.to_string(),
-                                        MessageIdentity::Legacy(None) => return None,
-                                    };
-                                    let session_id = thread.session_id().clone();
-                                    let work_dirs = thread.work_dirs()?.clone();
-                                    let workspace = state.workspace.clone();
-                                    Some(ContextMenuEntry::new("Fork from Here").handler(move |window, cx| {
-                                        if let Some(workspace) = workspace.upgrade()
-                                            && let Some(panel) = workspace.read(cx).panel::<crate::AgentPanel>(cx)
-                                        {
-                                            panel.update(cx, |panel, cx| {
-                                                panel.zepi_copy_thread(session_id.clone(), work_dirs.clone(), Some(message_id.clone()), false, window, cx);
-                                            });
-                                        }
-                                    }))
-                                })();
-                                (menu, fork)
+                                let Some(thread) = thread.upgrade() else { return (menu, disabled("thread unavailable")) };
+                                let thread = thread.read(cx);
+                                if thread.parent_session_id().is_some() {
+                                    return (menu, disabled("subagent thread"));
+                                }
+                                if thread.is_draft_thread() || thread.status() == ThreadStatus::Unconfirmed {
+                                    return (menu, disabled("thread not ready"));
+                                }
+                                let Some(AgentThreadEntry::UserMessage(message)) = thread.entries().get(ix) else {
+                                    return (menu, disabled("message unavailable"));
+                                };
+                                let message_id = match &message.identity {
+                                    MessageIdentity::Keyed(id) => id.0.to_string(),
+                                    identity => {
+                                        let Some(id) = thread.zepi_saved_message_id(identity) else {
+                                            return (menu, disabled("message not saved"));
+                                        };
+                                        id.to_owned()
+                                    }
+                                };
+                                let Some(work_dirs) = thread.work_dirs().cloned() else {
+                                    return (menu, disabled("workspace unavailable"));
+                                };
+                                let session_id = thread.session_id().clone();
+                                let workspace = state.workspace.clone();
+                                let fork = ContextMenuEntry::new("Fork from Here").handler(move |window, cx| {
+                                    if let Some(workspace) = workspace.upgrade()
+                                        && let Some(panel) = workspace.read(cx).panel::<crate::AgentPanel>(cx)
+                                    {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.zepi_copy_thread(session_id.clone(), work_dirs.clone(), Some(message_id.clone()), false, window, cx);
+                                        });
+                                    }
+                                });
+                                (menu, Some(fork))
                             }, cx);
                         }
                         editor

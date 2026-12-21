@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ensureBrowseMcp, removeBrowseMcp, writeBrowseMcp } from "../src/browser/browse.mjs";
+import { browseStatus, checkBrowseUpdate, ensureBrowseMcp, ensureRelayMode, removeBrowseMcp, writeBrowseMcp } from "../src/browser/browse.mjs";
 import { createExtensionCenter } from "../src/pi/extensions.mjs";
 
 async function fixture(t) {
@@ -12,6 +12,19 @@ async function fixture(t) {
   await writeFile(join(dir, "cli.mjs"), "");
   return { dir, path: join(dir, "mcp.json") };
 }
+
+test("missing browse relay reports an incomplete installation without recording the new mode", async t => {
+  const { dir } = await fixture(t);
+  const manifest = join(dir, "browse.json");
+  await writeFile(manifest, JSON.stringify({ relayTools: "plain" }));
+  await assert.rejects(ensureRelayMode(dir, "execute"), { code: "ENOENT" });
+  assert.equal(JSON.parse(await readFile(manifest, "utf8")).relayTools, "plain");
+  await writeFile(join(dir, "bun.exe"), "existing");
+  assert.deepEqual((await browseStatus(dir)).missing, ["cli.mjs", "browse.exe"]);
+  await writeFile(join(dir, "cli.mjs"), "existing");
+  assert.deepEqual((await checkBrowseUpdate(dir)).missing, ["browse.exe"]);
+  assert.equal((await browseStatus(dir)).installed, false);
+});
 
 test("browse never rewrites an unreadable MCP configuration", async t => {
   const { dir, path } = await fixture(t);

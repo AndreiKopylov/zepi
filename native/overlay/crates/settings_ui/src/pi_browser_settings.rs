@@ -103,6 +103,10 @@ impl PiBrowserSettingsView {
                         let first = view.data.is_none();
                         view.data = Some(data.clone());
                         match operation.as_str() {
+                            _ if data["missing"].is_array() => {
+                                view.update_info = None;
+                                view.browse = Some(data);
+                            }
                             "browse-status" | "browse-install" => {
                                 view.browse = Some(data);
                                 if operation != "browse-status" { view.notice = "browse installed.".into(); view.update_info = None; }
@@ -112,6 +116,7 @@ impl PiBrowserSettingsView {
                                 view.notice = if available { format!("Update available: v{}.", data["latest"].as_str().unwrap_or("?")) } else { "Already up to date.".into() };
                                 view.update_info = Some(data);
                             }
+                            "browse-repair" => { view.update_info = None; view.browse = Some(data); view.notice = "Installation repaired.".into(); }
                             "browse-update" => { view.update_info = None; view.browse = Some(data); view.notice = "browse updated.".into(); }
                             "browse-settings" => view.bsettings = Some(data),
                             "browse-set" => {
@@ -131,12 +136,12 @@ impl PiBrowserSettingsView {
                             view.request(json!({"operation": "browse-settings"}), window, cx);
                         }
                         // One small auto-connect attempt on first open; afterwards use the Connect button.
-                        if operation == "browse-status" && !view.connected() && !view.auto_tried {
+                        if operation == "browse-status" && view.installed() && !view.connected() && !view.auto_tried {
                             view.auto_tried = true;
                             cx.spawn_in(window, async move |view, cx| {
                                 cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
                                 let _ = view.update_in(cx, |view, window, cx| {
-                                    if !view.busy && !view.connected() {
+                                    if !view.busy && view.installed() && !view.connected() {
                                         view.request(json!({"operation": "browse-status"}), window, cx);
                                     }
                                 });
@@ -239,6 +244,9 @@ impl Render for PiBrowserSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let browse = self.browse();
         let installed = self.installed();
+        let missing = browse["missing"].as_array().map(|files| {
+            files.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+        });
         let connected = self.connected();
         let version = browse["versions"]["cli"].as_str().unwrap_or("?");
         v_flex().size_full()
@@ -258,7 +266,17 @@ impl Render for PiBrowserSettingsView {
                     .when(self.busy, |this| this.child(h_flex().gap_1().items_center()
                         .child(Icon::new(IconName::LoadCircle).size(IconSize::Small).color(Color::Muted).with_rotate_animation(2))
                         .child(Label::new("Working...").size(LabelSize::Small).color(Color::Muted)))))
-                .when(!installed, |this| this
+                .when_some(missing.clone(), |this, files| this
+                    .child(Label::new("Installation incomplete").color(Color::Error))
+                    .child(muted(format!("Missing files: {files}")))
+                    .child(muted(format!("Folder: {}", self.folder)))
+                    .child(h_flex().gap_2()
+                        .child(Button::new("pib-repair", "Repair installation").style(ButtonStyle::Filled)
+                            .disabled(self.busy).loading(self.busy && self.busy_op == "browse-repair")
+                            .on_click(cx.listener(|this, _, window, cx| this.request(json!({"operation": "browse-repair"}), window, cx))))
+                        .child(Button::new("pib-repair-folder", "Change folder...").style(ButtonStyle::Outlined).disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))))))
+                .when(!installed && missing.is_none(), |this| this
                     .child(muted(format!("browse is not installed. Folder: {}", self.folder)))
                     .child(h_flex().gap_2()
                         .child(Button::new("pib-install", "Install browse").style(ButtonStyle::Filled).disabled(self.busy).loading(self.busy && self.busy_op == "browse-install")

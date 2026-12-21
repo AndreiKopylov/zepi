@@ -117,6 +117,7 @@ impl PiVoiceSettingsView {
         }
         self.busy = true;
         self.error = None;
+        self.update_status = None;
         let settings_dir = self.root.clone();
         let root = self.config.install_dir(&settings_dir);
         let updating = update.is_some();
@@ -176,7 +177,9 @@ impl PiVoiceSettingsView {
 impl Render for PiVoiceSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.config.install_dir(&self.root);
-        let version = zepi_voice::installed_version(&folder);
+        let missing = zepi_voice::missing_files(&folder);
+        let repair = !missing.is_empty();
+        let version = if repair { None } else { zepi_voice::installed_version(&folder) };
         let installed = version.is_some();
         let update = self
             .update_status
@@ -195,11 +198,13 @@ impl Render for PiVoiceSettingsView {
                         }))))
                 .child(Label::new("Local dictation with whisper.cpp and Whisper Turbo Q5. Only text is inserted into your draft; nothing is sent automatically.").size(LabelSize::Small).color(Color::Muted))
                 .child(div().min_h(px(16.)).flex_none().pt_1().child(Label::new(match &self.update_status {
+                    _ if repair => "Installation incomplete".to_owned(),
                     Some(Ok(Some(update))) => format!("Update available: v{}.", update.version),
                     Some(Ok(None)) => "Already up to date.".to_owned(),
                     Some(Err(message)) => message.clone(),
                     None => "Voice settings save immediately; Check for update compares with the latest whisper.cpp release.".to_owned(),
                 }).size(LabelSize::Small).color(match &self.update_status {
+                    _ if repair => Color::Error,
                     Some(Err(_)) => Color::Error,
                     Some(_) => Color::Success,
                     None => Color::Muted,
@@ -209,16 +214,19 @@ impl Render for PiVoiceSettingsView {
                 .child(Label::new(if let Some(version) = &version {
                     format!("Installed v{version} in {}.", folder.display())
                 } else {
-                    format!("Voice input is not installed. Folder: {}", folder.display())
+                    format!("Folder: {}", folder.display())
                 }).size(LabelSize::Small).color(Color::Muted))
+                .when(repair, |this| this
+                    .child(Label::new("Missing files:").size(LabelSize::Small))
+                    .children(missing.into_iter().map(|file| Label::new(file).size(LabelSize::Small).color(Color::Muted))))
                 .child(h_flex().gap_2()
                     .when_else(installed, |this| this.child(Button::new("voice-check-update", "Check for update")
                         .style(ButtonStyle::Outlined).disabled(self.busy || self.checking_update)
                         .loading(self.checking_update)
                         .on_click(cx.listener(|view, _, _, cx| view.check_update(cx)))),
-                        |this| this.child(Button::new("voice-install", "Download engines and model")
+                        |this| this.child(Button::new("voice-install", if repair { "Repair installation" } else { "Download engines and model" })
                             .style(ButtonStyle::Filled).disabled(self.busy).loading(self.busy)
-                            .aria_description("Downloads both engines and the shared model")
+                            .aria_description("Downloads missing voice components")
                             .on_click(cx.listener(|view, _, _, cx| view.install(None, cx)))))
                     .child(Button::new("voice-choose-folder", if installed { "Change folder…" } else { "Choose folder…" })
                         .style(ButtonStyle::Outlined).disabled(self.busy || self.checking_update)
