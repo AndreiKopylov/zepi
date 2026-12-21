@@ -4,7 +4,7 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.20] - 2026-12-21
 
 ### Added
 
@@ -34,7 +34,6 @@ All notable changes to Zepi are documented here. The format follows
 - Chat links with a filename and line number can now open nested project files without a
   full path. Zepi also recognizes abbreviated filenames and offers a choice when several
   files match. References with multiple line ranges open at the first range.
-
 - Jumping to a chat bookmark now places the highlighted text near the top of the chat
   instead of sometimes leaving it at the bottom, including in Markdown tables.
 
