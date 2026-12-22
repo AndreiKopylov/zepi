@@ -45,8 +45,11 @@ test('pi network startup uses its proxy, env precedence, NO_PROXY and reloaded i
     import {initializePiNetwork,refreshPiNetwork} from ${JSON.stringify(networkModule)};
     import {SettingsManager} from ${JSON.stringify(settingsModule)};
     import {getGlobalDispatcher} from ${JSON.stringify(undiciModule)};
+    import {getDefaultResultOrder, setDefaultResultOrder} from 'node:dns';
     const directory = process.env.FIXTURE_DIR;
+    setDefaultResultOrder('verbatim');
     initializePiNetwork(directory);
+    assert.equal(getDefaultResultOrder(),'ipv4first');
     assert.deepEqual(await (await fetch('http://zepi-proxy.invalid:${originPort}/ok')).json(),{ok:true});
     const inFlight=await fetch('http://zepi-proxy.invalid:${originPort}/held');
     await writeFile(directory+'/settings.json',JSON.stringify({httpProxy:'http://127.0.0.1:1',httpIdleTimeoutMs:50}));

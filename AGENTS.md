@@ -25,7 +25,7 @@ zepi/
 ├── scripts/
 │   ├── native.py              # prepare: Zed tarball per pin + overlay + removals
 │   ├── win-run.py             # run: seeds configs, launches the release-fast exe
-│   ├── build-agent.cmd        # bun build --compile cli.ts -> agent.exe (pinned bun 1.4.4)
+│   ├── build-agent.cmd        # bun build --compile cli.ts -> agent.exe (pinned bun 1.5.0)
 │   ├── build-installer.ps1    # staging + Inno Setup; version read from PRODUCT_VERSION
 │   ├── zed-update.py          # price a new Zed version in a scratch tree, overlay untouched
 │   ├── zed-port-matrix.py     # port cost per overlay file: PORT/KEEP/NEW/DROP

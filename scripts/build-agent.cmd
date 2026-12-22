@@ -7,7 +7,11 @@ if not "%~1"=="" set "OUT=%~f1"
 if not exist "%OUT%\" mkdir "%OUT%"
 if not exist "%OUT%\" exit /b 1
 set "BUN=%~dp0..\.local\bun\bun.exe"
-if not exist "%BUN%" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare-bun.ps1"
+rem Let Windows PowerShell resolve its own modules when launched from pwsh 7.
+setlocal
+set "PSModulePath="
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare-bun.ps1" || exit /b 1
+endlocal
 cd /d "%~dp0..\packages\acp"
 rem npm pi lacks the monorepo src worker entrypoints; shim them so the embedded key
 rem matches the sandbox's relative resolution (see HOST below for codemode).
