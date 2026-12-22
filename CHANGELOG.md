@@ -6,6 +6,13 @@ All notable changes to Zepi are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Excel sheets now show conditional cell fills and text colors for numeric comparisons
+  and top or bottom rankings by count or percentage. Colors update after edits.
+- Copy the full error message from Authentication Failed, Permission Denied and Request Failed
+  cards in pi chat.
+
 ### Changed
 
 - The pi agent now tries IPv4 first when a host supports both IPv4 and IPv6. It can still
