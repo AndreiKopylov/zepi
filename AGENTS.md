@@ -1,7 +1,7 @@
 # AGENTS.md — zepi
 
 Windows port of zepi: an AI workspace on top of Zed (pin in `native/zed.json`) with the
-pi 1.10.0 agent (ACP) and office document viewers (xlsx with editing, docx, pptx) on vendored
+pi 1.11.0 agent (ACP) and office document viewers (xlsx with editing, docx, pptx) on vendored
 crafts. Rust (gpui) + TypeScript (pi layer). See README.md for the human-readable intro.
 
 ## Repository layout
@@ -25,7 +25,7 @@ zepi/
 ├── scripts/
 │   ├── native.py              # prepare: Zed tarball per pin + overlay + removals
 │   ├── win-run.py             # run: seeds configs, launches the release-fast exe
-│   ├── build-agent.cmd        # bun build --compile cli.ts -> agent.exe (pinned bun 1.4.4)
+│   ├── build-agent.cmd        # bun build --compile cli.ts -> agent.exe (pinned bun 1.5.0)
 │   ├── build-installer.ps1    # staging + Inno Setup; version read from PRODUCT_VERSION
 │   ├── zed-update.py          # price a new Zed version in a scratch tree, overlay untouched
 │   ├── zed-port-matrix.py     # port cost per overlay file: PORT/KEEP/NEW/DROP

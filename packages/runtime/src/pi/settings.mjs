@@ -7,7 +7,7 @@ import { installBrowse, repairBrowse, updateBrowse, checkBrowseUpdate, browseSta
 import { defaultBrowseDirectory } from "../browser/config.mjs";
 import {httpProxyStatus, mergeHttpProxy, PiHttpSettingsError} from './http-settings.mjs';
 import {refreshModelCatalogs} from './model-catalog.mjs';
-import {connectionRevision, projectConnections, normalizeModelIds, connectionEndpoint, fetchConnectionModels, resolveDraftKey, specEntry} from './custom-models.mjs';
+import {connectionRevision, projectConnections, isChatModel, normalizeModelIds, connectionEndpoint, fetchConnectionModels, resolveDraftKey, specEntry} from './custom-models.mjs';
 
 import {agentSettings, updateAgentSettings, RoleError} from './agent-roles.mjs';
 
@@ -17,7 +17,7 @@ export class PiConfigError extends Error {}
 // APIs are audited against the exact bundled version, not reimplemented here.
 const manifest = piManifest;
 export const bundledVersion = manifest.version;
-if (bundledVersion !== "1.10.0") throw new PiConfigError("Zepi requires bundled pi 1.10.0. Run setup:acp.");
+if (bundledVersion !== "1.11.0") throw new PiConfigError("Zepi requires bundled pi 1.11.0. Run setup:acp.");
 
 async function readJson(path, fallback = {}) {
   try { return JSON.parse(await readFile(path, "utf8")); }
@@ -323,10 +323,12 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const providers = Object.fromEntries(config.providers);
       const current = providers[provider];
       if ((request.expectedRevision ?? null) !== (current ? connectionRevision(current) : null)) throw new PiConfigError("Connection changed while this page was open. Reload before saving.");
-      const previous = new Map((current?.models ?? []).map(model => [model.id, model]));
+      const existing = current?.models ?? [];
+      const previous = new Map(existing.filter(isChatModel).map(model => [model.id, model]));
       const specs = request.specs && typeof request.specs === 'object' && !Array.isArray(request.specs) ? request.specs : {};
       providers[provider] = {...current, baseUrl:request.baseUrl.trim(), api:request.api,
-        models:ids.map(id => previous.get(id) ?? specEntry(id, specs[id]?.name, specs[id]))};
+        models:[...ids.map(id => previous.get(id) ?? specEntry(id, specs[id]?.name, specs[id])),
+          ...existing.filter(model => !isChatModel(model))]};
       const checked = await writeModels(providers, true);
       const manager = settings();
       if (manager.getDefaultProvider() === provider && manager.getDefaultModel() && !checked.getModel(manager.getDefaultProvider(), manager.getDefaultModel())) throw new PiConfigError("This would remove the global default model. Choose another default before saving.");
@@ -416,7 +418,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const providers = Object.fromEntries(config.providers);
       const current = providers[provider] ?? {};
       const models = [...(current.models ?? [])];
-      const index = models.findIndex(model => model.id === id);
+      const index = models.findIndex(model => isChatModel(model) && model.id === id);
       const model = { ...(index >= 0 ? models[index] : {}), id, name: request.name?.trim() || id };
       if (index >= 0) models[index] = model; else models.push(model);
       providers[provider] = { ...current, baseUrl, api, models };
@@ -437,8 +439,12 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const mergedProviders = Object.fromEntries(destination.providers);
       for (const [id, config] of sourceConfig.providers) {
         const current = mergedProviders[id] ?? {};
-        const models = new Map((current.models ?? []).map(model => [model.id, model]));
-        for (const model of config.models ?? []) models.set(model.id, { ...models.get(model.id), ...model });
+        const modelKey = model => `${model.type ?? "chat"}:${model.id}`;
+        const models = new Map((current.models ?? []).map(model => [modelKey(model), model]));
+        for (const model of config.models ?? []) {
+          const key = modelKey(model);
+          models.set(key, { ...models.get(key), ...model });
+        }
         mergedProviders[id] = { ...current, ...config, ...(models.size ? { models: [...models.values()] } : {}) };
       }
       // Validate all input files and the resulting defaults before changing any

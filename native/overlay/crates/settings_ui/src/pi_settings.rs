@@ -605,7 +605,7 @@ impl PiSettingsView {
             sections::SKILLS => "Skills".to_owned(),
             sections::APPEARANCE => "Appearance".to_owned(),
             _ => {
-                let version = self.data.as_ref().and_then(|data| data["version"].as_str()).unwrap_or("1.10.0");
+                let version = self.data.as_ref().and_then(|data| data["version"].as_str()).unwrap_or("1.11.0");
                 format!("pi {version} · Built into Zepi")
             }
         }

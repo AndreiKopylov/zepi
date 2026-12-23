@@ -5,7 +5,7 @@ const fail = message => { throw new ConnectionError(message); };
 export const connectionRevision = connection => createHash('sha256').update(JSON.stringify(connection)).digest('hex');
 export function projectConnections(providers, runtime) {
   return [...providers].map(([id, config]) => ({id, baseUrl:config.baseUrl ?? '', api:config.api ?? 'openai-completions',
-    models:(config.models ?? []).map(model => ({id:model.id, name:model.name ?? model.id})),
+    models:(config.models ?? []).filter(isChatModel).map(model => ({id:model.id, name:model.name ?? model.id})),
     credentialConfigured:runtime.hasConfiguredAuth(id), revision:connectionRevision(config)}));
 }
 export function normalizeModelIds(value) {
@@ -37,7 +37,7 @@ const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ma
 const NON_CHAT_TYPES = new Set(['embedding', 'decision', 'image', 'audio', 'rerank', 'classifier']);
 
 // Providers list chat models next to embeddings and classifiers; those never reach the model list.
-const isChatModel = item => {
+export const isChatModel = item => {
   const type = typeof item?.type === 'string' ? item.type.toLowerCase() : '';
   return !NON_CHAT_TYPES.has(type);
 };

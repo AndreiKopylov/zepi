@@ -1,3 +1,4 @@
+import {setDefaultResultOrder} from 'node:dns';
 import {SettingsManager} from '@earendil-works/pi-coding-agent';
 import {applyHttpProxySettings, configureHttpDispatcher} from '../node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js';
 import {getGlobalDispatcher} from 'undici';
@@ -8,6 +9,7 @@ let configuredTimeout: number | undefined;
 // Like pi CLI, apply process-wide proxy defaults before loading any sessions.
 // Changes to the proxy require a restart; inherited proxy/NO_PROXY env wins.
 export function initializePiNetwork(agentDir: string) {
+  setDefaultResultOrder('ipv4first');
   const settings = SettingsManager.create(agentDir, agentDir, {projectTrusted:false});
   if (settings.drainErrors().length) throw new Error('Unable to read global pi network settings.');
   const proxy = settings.getGlobalSettings().httpProxy;

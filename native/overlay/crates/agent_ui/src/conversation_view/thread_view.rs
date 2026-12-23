@@ -14393,7 +14393,7 @@ impl ThreadView {
                 let message = Self::provider_by_name(provider, cx)
                     .map(|provider| provider.authentication_error_message())
                     .unwrap_or_else(|| format!("Could not authenticate with {provider}.").into());
-                self.render_error_callout("Authentication Failed", message, false, false, cx)
+                self.render_error_callout("Authentication Failed", message, false, true, cx)
             }
             ThreadError::PermissionDenied { provider, message } => {
                 let message: SharedString = message.clone().unwrap_or_else(|| {
@@ -14401,10 +14401,10 @@ impl ThreadView {
                         .into()
                 });
 
-                self.render_error_callout("Permission Denied", message, false, false, cx)
+                self.render_error_callout("Permission Denied", message, false, true, cx)
             }
             ThreadError::ProviderRejection { message } => {
-                self.render_error_callout("Request Failed", message.clone(), true, false, cx)
+                self.render_error_callout("Request Failed", message.clone(), true, true, cx)
             }
             ThreadError::MaxOutputTokens => self.render_error_callout(
                 "Output Limit Reached",

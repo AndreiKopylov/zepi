@@ -380,6 +380,8 @@ impl gpui::Render for SheetView {
             let width = sheet.col_width(col) * zoom;
             (width > 0.0).then(|| (col, LEFT_W + (sheet.col_left(col) as f32 - scroll_x) * zoom, width))
         }).collect();
+        self.conditional_colors.prepare(sheet, self_sheet, item.revision.current, item.loaded_stamp);
+        let mut edit_bg = cell_bg;
         let mut edit_el: Option<gpui::Div> = None;
         let mut edit_text: Option<(f32, gpui::Div)> = None;
         for row in draw_row0..=last_visible_row {
@@ -413,15 +415,13 @@ impl gpui::Render for SheetView {
                     .h(px(height))
                     .bg(cell_bg)
                     .overflow_hidden();
-                if !has_border {
+                let conditional = self.conditional_colors.at(sheet, at);
+                if !has_border && conditional.fill.is_none() {
                     cell_div = cell_div.border_r_1().border_b_1().border_color(grid_line);
                 }
-                let fill_hsla: Option<Hsla> = match style.fill.pattern {
-                    PatternType::Solid => Some(model_color_hsla(&style.fill.fg, header_bg, &wb.theme.colors)),
-                    _ => None,
-                };
-                if let Some(fill) = fill_hsla {
-                    cell_div = cell_div.bg(fill);
+                let fill = conditional.fill.or_else(|| (style.fill.pattern == PatternType::Solid).then_some(style.fill.fg));
+                if let Some(fill) = fill {
+                    cell_div = cell_div.bg(model_color_hsla(&fill, header_bg, &wb.theme.colors));
                 }
                 let b = &style.borders;
                 // shared edges drawn once: right/bottom yield to the neighbor's left/top
@@ -449,12 +449,15 @@ impl gpui::Render for SheetView {
                     cell_div = cell_div.child(edge);
                 }
                 let is_edited = self.editing && row == self.edit_row && col == self.edit_col;
+                if is_edited && let Some(fill) = fill {
+                    edit_bg = model_color_hsla(&fill, cell_bg, &wb.theme.colors);
+                }
                 if let Some(value) = sheet.value_ref(at).or_else(|| is_edited.then_some(&Value::Empty)) {
                     let fmt = NumberFormat::parse_cached(&style.num_fmt.0);
                     let formatted = format_value(value, &fmt, date_system);
                     if !formatted.text.is_empty() || is_edited {
                         let font_size = (style.font.size * font_scale * zoom).clamp(1.0, 40.0);
-                        let color = model_color_hsla(&style.font.color, text_color, &wb.theme.colors);
+                        let color = model_color_hsla(&conditional.font.unwrap_or(style.font.color), text_color, &wb.theme.colors);
                         let align = cell_editor_align(style.align.h, formatted.numeric, is_edited && editing_formula);
                         let right_padding = if style.align.h == HAlign::General {
                             f32::from(window.rem_size()) * 0.25
@@ -711,11 +714,6 @@ impl gpui::Render for SheetView {
         if self.editing {
             if let Some((left, top, width, height)) = edit_rect {
                 let estyle = styles.get(sheet.style_id(CellRef::new(self.edit_row, self.edit_col)));
-                let edit_bg = if estyle.fill.pattern == PatternType::Solid {
-                    model_color_hsla(&estyle.fill.fg, cell_bg, &wb.theme.colors)
-                } else {
-                    cell_bg
-                };
                 let (th, tdiv) = edit_text.take().unwrap_or((height, div().w_full()));
                 let h = height.max(th + 2.0);
                 self.edit_rect_cache = Some((left, top, width, h));

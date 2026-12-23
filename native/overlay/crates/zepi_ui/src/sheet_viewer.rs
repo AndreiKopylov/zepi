@@ -42,6 +42,7 @@ use crate::office_file::{WorkbookStamp, read_stamped, save_workbook_atomic};
 use crate::sheet_formula::{fill_missing_formulas, recalculate_cells, recalculate_changes, recalculate_row_visibility};
 use crate::slides_viewer::{office_knob, office_knob_f, office_thumb_color};
 
+mod conditional_colors;
 mod formula_highlights;
 mod sheet_headers;
 mod sheet_render;
@@ -688,6 +689,7 @@ pub struct SheetView {
     header_selection: Option<HeaderSelection>,
     structure_edit_pending: bool,
     pending_cut: Option<PendingCut>,
+    conditional_colors: conditional_colors::ConditionalColors,
     drag_select: bool,
     edit_row: u32,
     edit_col: u32,
@@ -744,6 +746,7 @@ impl SheetView {
             header_selection: None,
             structure_edit_pending: false,
             pending_cut: None,
+            conditional_colors: Default::default(),
             drag_select: false,
             edit_row: 0,
             edit_col: 0,
