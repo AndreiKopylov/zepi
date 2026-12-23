@@ -9,9 +9,9 @@ import { powerShellLiteral } from "../fs/powershell.mjs";
 import { withMcpConfigLock } from "../mcp/config-lock.mjs";
 
 const exec = promisify(execFile);
-const BUN_VERSION = "1.4.4";
-// sha256 hex of bun-windows-x64.zip 1.4.4: cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5
-const BUN_SHA256 = "sha256-zSwPzMePPt4fUMqCehXwY+2hPU0VCj0GdPT24yPYZKU=";
+const BUN_VERSION = "1.5.0";
+// sha256 hex of bun-windows-x64.zip 1.5.0: a0d14cdac6a3b97cb232fa0786fd371f2634241067e3e6b7f0ed73dcb3054511
+const BUN_SHA256 = "sha256-oNFM2sajuXyyMvoHhv03HyY0JBBn4+a38O1z3LMFRRE=";
 const EXTENSION_URL = "https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg";
 
 const npmRelease = async (name, version = "latest") => {

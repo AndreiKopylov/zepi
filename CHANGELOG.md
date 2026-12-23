@@ -4,6 +4,28 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.21] - 2026-12-23
+
+### Added
+
+- Excel sheets now show conditional cell fills and text colors for numeric comparisons
+  and top or bottom rankings by count or percentage. Colors update after edits.
+- Copy the full error message from Authentication Failed, Permission Denied and Request Failed
+  cards in pi chat.
+
+### Changed
+
+- Updated the bundled [pi agent to 1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0).
+  Importing providers and editing chat models now preserve classifier and image models
+  in `models.json`, even when they share an ID with a chat model.
+- The pi agent now tries IPv4 first when a host supports both IPv4 and IPv6. It can still
+  connect over IPv6 if IPv4 is unavailable. Windows network settings are unchanged.
+- Updated Bun from 1.4.4 to 1.5.0 for the agent, CI and new Browser installations.
+
+### Fixed
+
+- Agent builds now check the cached Bun version and stop if the pinned version cannot be prepared.
+
 ## [0.0.20] - 2026-12-21
 
 ### Added
