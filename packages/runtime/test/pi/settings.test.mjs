@@ -70,7 +70,7 @@ test("subagent settings share Markdown roles, check revisions and validate limit
 test("defaults roundtrip uses pi model validation and preserves unrelated settings", async t => {
   const f=await fixture(t);
   const result=await f.bridge.execute({operation:"defaults",provider:"zepi-fixture",model:"test-model",thinking:"off"});
-  assert.equal(result.version,"1.10.0");
+  assert.equal(result.version,"1.11.0");
   assert.equal(result.defaultModel,"test-model");
   assert.deepEqual((await f.get(f.target,"settings.json")).customSetting,{retain:true});
   const before=await readFile(join(f.target,"settings.json"),"utf8");
@@ -214,7 +214,8 @@ test("custom model editing preserves pi advanced parameters and other models", a
 test("connections project metadata only and save keeps advanced model parameters", async t => {
   const f=await fixture(t);
   const advanced={id:"sr-one",name:"Existing name",reasoning:true,contextWindow:64000,maxTokens:4096,input:["text","image"]};
-  f.config.providers.sr={api:"openai-completions",baseUrl:"https://example.invalid/v1",headers:{"x-fixture":"private-header"},models:[advanced,{id:"removed"}]};
+  const classifier={id:"sr-one",type:"classifier",api:"typesafe-system-one",contextWindow:32768};
+  f.config.providers.sr={api:"openai-completions",baseUrl:"https://example.invalid/v1",headers:{"x-fixture":"private-header"},models:[advanced,{id:"removed"},classifier]};
   await f.put(f.target,"models.json",f.config);
   await f.put(f.target,"auth.json",{sr:{type:"api_key",key:"saved-private-key"}});
   const initial=await f.bridge.status();
@@ -225,7 +226,7 @@ test("connections project metadata only and save keeps advanced model parameters
   const request={operation:"custom-connection",provider:"sr",baseUrl:"https://example.invalid/v2",api:"openai-completions",key:"",models:[" sr-one，new-one\nnew-two ","new-one"],expectedRevision:sr.revision};
   const result=await f.bridge.execute(request);
   const config=await f.get(f.target,"models.json");
-  assert.deepEqual(config.providers.sr.models,[advanced,{id:"new-one",name:"new-one"},{id:"new-two",name:"new-two"}]);
+  assert.deepEqual(config.providers.sr.models,[advanced,{id:"new-one",name:"new-one"},{id:"new-two",name:"new-two"},classifier]);
   assert.deepEqual(config.providers["zepi-fixture"],f.config.providers["zepi-fixture"]);
   assert.deepEqual(config.providers.sr.headers,{"x-fixture":"private-header"});
   assert.equal((await f.get(f.target,"auth.json")).sr.key,"saved-private-key");
@@ -333,7 +334,8 @@ test("connection model discovery carries provider specs and drops non-chat model
 
 test("import merges models and all auth without mutating the source or dropping target settings", async t => {
   const f=await fixture(t);
-  const sourceModel={providers:{"zepi-fixture":{api:"openai-completions",baseUrl:"https://example.invalid/v1",models:[{id:"source-model",reasoning:false}]}}};
+  const image={id:"source-model",type:"image",api:"openrouter-images"};
+  const sourceModel={providers:{"zepi-fixture":{api:"openai-completions",baseUrl:"https://example.invalid/v1",models:[{id:"source-model",reasoning:false},image]}}};
   const oauth={type:"oauth",access:"fixture-access",refresh:"fixture-refresh",expires:9999999999999};
   await f.put(f.source,"models.json",sourceModel);
   await f.put(f.source,"settings.json",{defaultProvider:"zepi-fixture",defaultModel:"source-model",defaultThinkingLevel:"off"});
@@ -342,6 +344,7 @@ test("import merges models and all auth without mutating the source or dropping 
   const before=await Promise.all(["models.json","settings.json","auth.json"].map(n=>readFile(join(f.source,n),"utf8")));
   const result=await f.bridge.execute({operation:"import"});
   assert.equal(result.defaultModel,"source-model");
+  assert.deepEqual((await f.get(f.target,"models.json")).providers["zepi-fixture"].models.find(m=>m.type==="image"),image);
   assert.equal(result.providers.find(p=>p.id==="zepi-fixture").models.length,2);
   assert.deepEqual((await f.get(f.target,"auth.json")).anthropic,oauth);
   assert.equal((await f.get(f.target,"auth.json")).openai.key,"keep-key");

@@ -54,7 +54,7 @@ export async function runCommitMessageCommand() {
     response = { ok: false, error: error instanceof CommitMessageError
       ? error.message : "Unable to request a commit message. Check pi model and network settings." };
   } finally {
-    await runtime?.settleCredentialWrites();
+    await runtime?.dispose();
   }
   writeRawStdout(JSON.stringify(response));
   await flushRawStdout();
