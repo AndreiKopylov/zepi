@@ -4,6 +4,23 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Avoid redundant model catalog work when saving settings or running `/scoped-models`.
+
+### Fixed
+
+- Reopen tasks with damaged ownership records once the two-minute lease expires, without
+  changing their saved conversations.
+- Include the HTML templates and scripts required by `/export` in Windows builds.
+- Bundle pi release notes for `/changelog` and handle special characters in export links.
+- Refresh the model catalog without rewriting `models.json`.
+- Keep the connection available for retry if removing its stored credential fails.
+- Do not send saved credentials or custom headers to another server during model discovery.
+  Use a new provider ID to connect to a different server with separate credentials.
+
 ## [0.0.21] - 2026-12-23
 
 ### Added
@@ -24,9 +41,6 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
-- Reopen tasks with damaged ownership records once the two-minute lease expires, without
-  changing their saved conversations.
-- Include the HTML templates and scripts required by `/export` in Windows builds.
 - Agent builds now check the cached Bun version and stop if the pinned version cannot be prepared.
 
 ## [0.0.20] - 2026-12-21

@@ -25,6 +25,21 @@ async function fixture(t) {
   return {target,source,put,get,config,bridge:createPiSettings(target,source)};
 }
 
+test("catalog refresh leaves models.json untouched even when absent", async t => {
+  const f=await fixture(t);
+  const old=process.env.PI_OFFLINE;
+  process.env.PI_OFFLINE="1";
+  t.after(()=>{ if(old===undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE=old; });
+  const path=join(f.target,"models.json");
+  const original=await readFile(path,"utf8");
+  await f.bridge.execute({operation:"status",refreshModels:true});
+  assert.equal(await readFile(path,"utf8"),original);
+  await stat(join(f.target,".zepi-catalog-refresh"));
+  await rm(path);
+  await f.bridge.execute({operation:"status",refreshModels:true});
+  await assert.rejects(stat(path),{code:"ENOENT"});
+});
+
 test("subagent shell choices follow resolved pi defaults, not the host platform", async t => {
   const {bridge} = await fixture(t);
   let expected = null;
@@ -269,6 +284,10 @@ test("removing a connection keeps the default provider and drops its key", async
   const extra=initial.customConnections.find(c=>c.id==="extra");
   await assert.rejects(f.bridge.execute({operation:"remove-connection",provider:"zepi-fixture",expectedRevision:initial.customConnections.find(c=>c.id==="zepi-fixture").revision}),/global default/);
   await assert.rejects(f.bridge.execute({operation:"remove-connection",provider:"extra",expectedRevision:"stale"}),/changed while/);
+  await writeFile(join(f.target,"auth.json"),"{broken");
+  await assert.rejects(f.bridge.execute({operation:"remove-connection",provider:"extra",expectedRevision:extra.revision}));
+  assert.deepEqual((await f.get(f.target,"models.json")).providers.extra,f.config.providers.extra);
+  await f.put(f.target,"auth.json",{extra:{type:"api_key",key:"extra-key"}});
   const result=await f.bridge.execute({operation:"remove-connection",provider:"extra",expectedRevision:extra.revision});
   assert.equal(result.customConnections.some(c=>c.id==="extra"),false);
   assert.equal((await f.get(f.target,"models.json")).providers.extra,undefined);
@@ -293,12 +312,20 @@ test("connection model listing is read-only, bounded and never follows redirects
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   t.after(()=>{server.closeAllConnections();target.closeAllConnections();server.close();target.close();});
   const baseUrl=`http://127.0.0.1:${server.address().port}/v1`;
+  f.config.providers.sr={baseUrl:"https://example.invalid/v1",api:"openai-completions",
+    headers:{"x-api-key":"stored-header"},models:[{id:"old"}]};
+  await f.put(f.target,"models.json",f.config);
+  await f.put(f.target,"auth.json",{sr:{type:"api_key",key:"stored-key"}});
   const before=await readFile(join(f.target,"models.json"),"utf8");
   const request={operation:"list-connection-models",provider:"sr",baseUrl,api:"openai-completions",key:"private-key"};
   assert.deepEqual(await f.bridge.execute(request),{candidates:[{id:"a"},{id:"b",name:"Second"}],incomplete:false});
   assert.deepEqual(requests[0],{url:"/v1/models",authorization:"Bearer private-key",key:undefined});
   mode="page"; assert.equal((await f.bridge.execute({...request,api:"anthropic-messages"})).incomplete,true);
   assert.equal(requests[1].key,"private-key");
+  await f.bridge.execute({...request,key:""});
+  assert.deepEqual(requests[2],{url:"/v1/models",authorization:undefined,key:undefined});
+  const sr=(await f.bridge.status()).customConnections.find(c=>c.id==="sr");
+  await assert.rejects(f.bridge.execute({...request,operation:"custom-connection",models:["old"],expectedRevision:sr.revision}),/new provider ID/);
   for (mode of ["401","bad","redirect"]) await assert.rejects(f.bridge.execute(request),error=>!error.message.includes("private-key"));
   mode="timeout"; await assert.rejects(fetchConnectionModels(connectionEndpoint(baseUrl,"openai-completions"),"openai-completions","private-key",undefined,undefined,15),/timed out/);
   assert.equal(redirected,0); assert.equal(await readFile(join(f.target,"models.json"),"utf8"),before);

@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import { dirname, extname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { getChangelogPath } from "../node_modules/@earendil-works/pi-coding-agent/dist/config.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 export async function exportPiSession(pi: AgentSession, argument: string, agentDir: string) {
@@ -22,11 +23,9 @@ export async function exportPiSession(pi: AgentSession, argument: string, agentD
     // Do not overwrite source files or earlier exports. COPYFILE_EXCL also
     // closes the existence-check race and rejects an existing symlink target.
     await copyFile(output, destination, constants.COPYFILE_EXCL);
-    // Markdown eats backslash escapes inside destinations; a file:/// url survives,
-    // and doubled backslashes keep the visible Windows path readable.
-    const href = encodeURI('file:///' + destination.split('\\').join('/'));
-    const shown = destination.split('\\').join('\\\\');
-    return `Session exported to [${shown}](${href}).`;
+    const href = pathToFileURL(destination).href;
+    const shown = destination.replace(/[\\[\]]/g, "\\$&");
+    return `Session exported to [${shown}](<${href}>).`;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Export destination already exists. Choose a new filename.");
     throw error;
@@ -34,8 +33,7 @@ export async function exportPiSession(pi: AgentSession, argument: string, agentD
 }
 
 export async function piChangelog() {
-  const packageDirectory = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))));
-  const source = await readFile(join(packageDirectory, "CHANGELOG.md"), "utf8");
+  const source = await readFile(getChangelogPath(), "utf8");
   const sections = source.split(/(?=^## )/m);
   return sections.slice(0, 4).join("").trim();
 }
