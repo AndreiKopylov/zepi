@@ -24,6 +24,9 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Fixed
 
+- Reopen tasks with damaged ownership records once the two-minute lease expires, without
+  changing their saved conversations.
+- Include the HTML templates and scripts required by `/export` in Windows builds.
 - Agent builds now check the cached Bun version and stop if the pinned version cannot be prepared.
 
 ## [0.0.20] - 2026-12-21
