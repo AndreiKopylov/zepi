@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const exe = process.env.ZEPI_TEST_EXE || 'C:/Example/zepi/zepi.exe';
+const exe = process.env.ZEPI_TEST_EXE || join(process.env.ProgramFiles || 'C:/Program Files', 'Zepi', 'zepi.exe');
 const win = process.platform === 'win32';
 
 function ps(cmd) {

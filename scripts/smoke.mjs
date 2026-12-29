@@ -1,6 +1,6 @@
 // P0 bundle smoke: seeding check -> ACP newSession -> browser -> preview run.
 // Usage: node scripts/smoke.mjs [--root <zepi root>] [--skip-browser] [--full]
-// Default root is the repository; pass the bundle dir (e.g. C:/Example/zepi) to check a deploy.
+// Default root is the repository; pass the bundle dir with --root to check a deploy.
 // Default suites are the fast P0 legs; --full adds the preview/shell leg (real Chromium and builds).
 import {spawnSync} from 'node:child_process';
 import {readdir, stat} from 'node:fs/promises';

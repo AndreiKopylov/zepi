@@ -41,7 +41,6 @@ export function findBrowseCli(): string | undefined {
   const candidates = [
     process.env.ZEPI_BROWSE_CLI,
     join(repoRoot, "..", "browse", "cli.mjs"),
-    "C:/Example/browse/cli.mjs",
   ].filter(Boolean) as string[];
   return candidates.find((p) => existsSync(p));
 }

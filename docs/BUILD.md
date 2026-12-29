@@ -101,6 +101,11 @@ cargo test --workspace --locked --manifest-path native/overlay/vendor/gridcraft/
 .\scripts\win-test-zepiui.cmd # full native UI unit suite; run native.py prepare first
 ```
 
+The runtime tests look for Zepi in Program Files and the compiled agent in the default
+sibling `zepi-build` directory. For custom paths, set `ZEPI_TEST_EXE` and `ZEPI_AGENT_EXE`
+before running them. Close Zepi first. Set `ZEPI_BROWSE_CLI` for `npm run doctor` if the
+browse checkout is not next to this repository.
+
 The `tests` workflow runs gridcraft in a separate job on pushes to `main`/`develop` and on pull
 requests. For the slower `zepi_ui` suite, run **Zepi UI tests** manually from `main` or `develop` in
 GitHub Actions. It requires a dedicated, isolated self-hosted Windows x64 runner labeled

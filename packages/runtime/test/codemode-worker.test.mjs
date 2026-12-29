@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const exe = process.env.ZEPI_AGENT_EXE || 'D:/Example/zepi-build/release-fast/agent.exe';
+const exe = process.env.ZEPI_AGENT_EXE || fileURLToPath(new URL('../../../../zepi-build/release-fast/agent.exe', import.meta.url));
 
 test('compiled agent codemode sandbox loads its worker and runs a script', { timeout: 60_000, skip: !existsSync(exe) }, () => {
   const r = spawnSync(exe, ['codemode-selftest'], { encoding: 'utf8', timeout: 45_000 });
