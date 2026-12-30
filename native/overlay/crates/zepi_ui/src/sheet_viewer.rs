@@ -133,10 +133,14 @@ fn load_workbook(path: &Path) -> anyhow::Result<LoadedWorkbook> {
     let (bytes, disk) = read_stamped(path)?;
     let stamp = WorkbookStamp::new(disk, &bytes);
     let (mut wb, report) = read_xlsx(&bytes)?;
-    fill_missing_formulas(&mut wb);
     let mut calc = Calc::new();
-    calc.rebuild(&wb);
-    SheetView::autofit_display_rows(&mut wb, sheet_font_scale());
+    if report.xlsx_has_formulas {
+        fill_missing_formulas(&mut wb);
+        calc.rebuild(&wb);
+    }
+    if report.xlsx_has_multiline_text || report.xlsx_has_formulas || wb.styles.iter().any(|(_, style)| style.align.wrap) {
+        SheetView::autofit_display_rows(&mut wb, sheet_font_scale());
+    }
     Ok(LoadedWorkbook { wb, stamp, report, calc })
 }
 
@@ -606,31 +610,31 @@ impl project::ProjectItem for SheetItem {
         }
         let abs_path = project.read(cx).absolute_path(path, cx)?;
         let entry_id = project.read(cx).entry_for_path(path, cx).map(|entry| entry.id);
-        let path = path.clone();
         let abs_for_read = abs_path.clone();
-        Some(cx.spawn(async move |cx| {
-            let loaded = cx.background_executor()
-                .spawn(async move { load_workbook(&abs_for_read) })
-                .await;
-            Ok(cx.new(|_| {
-                let mut item = SheetItem {
-                    path,
-                    entry_id,
-                    abs_path,
-                    wb: None,
-                    calc: Calc::new(),
-                    import_error: None,
-                    import_report: ReadReport::default(),
-                    loaded_stamp: None,
-                    revision: WorkbookRevision::default(),
-                };
-                match loaded {
-                    Ok(loaded) => item.install(loaded),
-                    Err(error) => item.import_error = Some(format!("{error:#}")),
-                }
-                item
-            }))
-        }))
+        let item = cx.new(|cx: &mut Context<SheetItem>| {
+            cx.spawn(async move |this, cx| {
+                let loaded = cx.background_executor().spawn(async move { load_workbook(&abs_for_read) }).await;
+                let _ = this.update(cx, |item, cx| {
+                    match loaded {
+                        Ok(loaded) => item.install(loaded),
+                        Err(error) => item.import_error = Some(format!("{error:#}")),
+                    }
+                    cx.notify();
+                });
+            }).detach();
+            SheetItem {
+                path: path.clone(),
+                entry_id,
+                abs_path,
+                wb: None,
+                calc: Calc::new(),
+                import_error: None,
+                import_report: ReadReport::default(),
+                loaded_stamp: None,
+                revision: WorkbookRevision::default(),
+            }
+        });
+        Some(Task::ready(Ok(item)))
     }
 
     fn entry_id(&self, _: &App) -> Option<ProjectEntryId> {
@@ -647,6 +651,10 @@ impl project::ProjectItem for SheetItem {
 }
 
 impl SheetItem {
+    fn is_loading(&self) -> bool {
+        self.wb.is_none() && self.import_error.is_none()
+    }
+
     fn install(&mut self, loaded: LoadedWorkbook) {
         self.wb = Some(loaded.wb);
         self.calc = loaded.calc;
@@ -733,13 +741,13 @@ fn cell_matches(hits: &[(u32, u32, usize, usize)], row: u32, col: u32) -> Vec<(u
 }
 
 impl SheetView {
-    pub fn new(item: Entity<SheetItem>, project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
-        let sheet = item
-            .read(cx)
-            .wb
-            .as_ref()
-            .map(|wb| wb.active_sheet().min(wb.sheets.len().saturating_sub(1)))
-            .unwrap_or(0);
+    fn new(item: Entity<SheetItem>, project: &Entity<Project>, restored: Option<usize>, cx: &mut Context<Self>) -> Self {
+        let initial_sheet = move |item: &SheetItem| match &item.wb {
+            Some(wb) => restored.unwrap_or_else(|| wb.active_sheet()).min(wb.sheets.len().saturating_sub(1)),
+            None => restored.unwrap_or(0),
+        };
+        let sheet = initial_sheet(item.read(cx));
+        let mut loading = item.read(cx).is_loading();
         let mut this = Self {
             item,
             focus_handle: cx.focus_handle(),
@@ -789,7 +797,12 @@ impl SheetView {
         this.clamp_sel(cx);
         let mut revision = this.item.read(cx).revision.current;
         cx.observe(&this.item, move |this, item, cx| {
-            let current = item.read(cx).revision.current;
+            let item = item.read(cx);
+            let current = item.revision.current;
+            if loading && !item.is_loading() {
+                loading = false;
+                this.select_sheet(initial_sheet(item), cx);
+            }
             if revision != current {
                 revision = current;
                 if this.search_open {
@@ -837,7 +850,7 @@ impl SheetView {
     fn schedule_reload(&mut self, cx: &mut Context<Self>) {
         let item = self.item.read(cx);
         if self.saving || self.editing || self.resize.is_some() || self.watch_task.is_some()
-            || item.revision.is_dirty()
+            || item.is_loading() || item.revision.is_dirty()
         {
             return;
         }
@@ -1763,12 +1776,17 @@ impl SheetView {
                 if sheet.rows.get(&at.row).is_some_and(|i| i.custom || i.size.is_some()) {
                     continue;
                 }
-                let text = cell.bar_text();
-                if text.is_empty() {
-                    continue;
-                }
                 let style = wb.styles.get(cell.style);
-                if !style.align.wrap && !text.contains('\n') {
+                let formatted;
+                let text: &str = match (&cell.formula, &cell.value) {
+                    (None, Value::Text(text)) => text,
+                    _ if style.align.wrap || cell.formula.as_ref().is_some_and(|f| f.text.contains('\n')) => {
+                        formatted = cell.bar_text();
+                        &formatted
+                    }
+                    _ => continue,
+                };
+                if text.is_empty() || (!style.align.wrap && !text.contains('\n')) {
                     continue;
                 }
                 let merge = sheet.merge_at(at);
@@ -1909,7 +1927,7 @@ impl ProjectItem for SheetView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(item, &project, cx)
+        Self::new(item, &project, None, cx)
     }
 }
 
@@ -1974,6 +1992,9 @@ impl Item for SheetView {
         }
         self.watch_task.take();
         let item = self.item.read(cx);
+        if item.is_loading() {
+            return Task::ready(Ok(()));
+        }
         let abs = item.abs_path.clone();
         let revision = item.revision.current;
         cx.spawn(async move |this, cx| {
@@ -2036,10 +2057,8 @@ impl SerializableItem for SheetView {
             let item = item_task.await?;
             Ok(cx.update(|_window, cx| {
                 cx.new(|cx| {
-                    let mut view = SheetView::new(item, &project, cx);
-                    view.sheet = sheet as usize;
+                    let mut view = SheetView::new(item, &project, usize::try_from(sheet).ok(), cx);
                     view.zoom = zoom.clamp(ZOOM_MIN as f64, ZOOM_MAX as f64) as f32;
-                    view.clamp_sel(cx);
                     view
                 })
             })?)
@@ -2556,6 +2575,27 @@ mod tests {
         assert!(!risks_data_loss(&report));
         report.warnings.push("sheet \"Totals\" could not be read: missing worksheet".into());
         assert!(risks_data_loss(&report));
+    }
+
+    #[test]
+    fn xlsx_import_detects_formulas_and_explicit_breaks_on_other_sheets() {
+        let mut wb = Workbook::new();
+        let report = |wb: &Workbook| {
+            let bytes = write_xlsx_as(wb, XlsxKind::Workbook).unwrap();
+            read_xlsx(&bytes).unwrap().1
+        };
+        let at = CellRef::new(0, 0);
+        wb.sheet_mut(0).unwrap().set_value(at, Value::Number(1.0));
+        let plain = report(&wb);
+        assert!(!plain.xlsx_has_formulas && !plain.xlsx_has_multiline_text);
+
+        wb.sheets.push(Arc::new(Sheet::new("Details")));
+        wb.sheet_mut(1).unwrap().set_cell(at, parse_cell_text("one\ntwo", StyleId::DEFAULT));
+        let multiline = report(&wb);
+        assert!(!multiline.xlsx_has_formulas && multiline.xlsx_has_multiline_text);
+
+        wb.sheet_mut(1).unwrap().set_cell(at, Cell::formula(Formula::new("1+2")));
+        assert!(report(&wb).xlsx_has_formulas);
     }
 
     #[test]

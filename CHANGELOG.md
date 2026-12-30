@@ -11,6 +11,8 @@ All notable changes to Zepi are documented here. The format follows
 - Avoid redundant model catalog refreshes when opening chats, saving settings or running `/scoped-models`.
 - Speed up agent startup by indexing subagent records instead of rereading unchanged chat histories.
   The index contains file metadata and offsets, not conversation text.
+- Open spreadsheet tabs immediately and show a loading indicator while the workbook loads in the background.
+- Skip unnecessary formula and row-height calculations when opening large spreadsheets.
 - Search spreadsheets in the background and look up highlights by cell while scrolling.
 
 ### Fixed

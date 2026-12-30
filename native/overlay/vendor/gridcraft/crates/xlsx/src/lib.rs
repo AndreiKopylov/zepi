@@ -69,6 +69,8 @@ pub enum IoError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadReport {
     pub warnings: Vec<String>,
+    pub xlsx_has_formulas: bool,
+    pub xlsx_has_multiline_text: bool,
 }
 
 impl ReadReport {

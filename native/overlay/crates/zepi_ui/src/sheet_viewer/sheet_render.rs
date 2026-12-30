@@ -47,7 +47,15 @@ impl gpui::Render for SheetView {
                 .into_any_element();
         }
         let Some(wb) = item.wb.as_ref() else {
-            return div().size_full().bg(colors.panel_background).into_any_element();
+            return div()
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(colors.panel_background)
+                .child(Label::new("Loading spreadsheet…").color(UiColor::Muted))
+                .into_any_element();
         };
         let sheet_count = wb.sheets.len();
         let self_sheet = self.sheet.min(sheet_count.saturating_sub(1));
