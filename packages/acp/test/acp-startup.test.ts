@@ -5,8 +5,28 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {client,methods} from '@agentclientprotocol/sdk';
 import {getCurrentSystemPrompt} from '@earendil-works/pi-ai';
-import {startZepiAgent} from '../src/server.ts';
+import {catalogRefreshQueue, startZepiAgent} from '../src/server.ts';
 import {fixtureModel} from './fixture-model.ts';
+
+test('catalog refresh retries failures and shares successful revisions', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'zepi-catalog-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const auth = join(dir, 'auth.json');
+  let calls = 0;
+  const refresh = catalogRefreshQueue([auth], async () => {
+    if (++calls === 1) throw new Error('retry');
+    return calls > 2 && calls !== 5;
+  });
+  await assert.rejects(refresh(), /retry/);
+  await Promise.all([refresh(), refresh(), refresh()]);
+  assert.equal(calls, 3);
+  await writeFile(auth, '{}');
+  await Promise.all([refresh(), refresh()]);
+  assert.equal(calls, 4);
+  await refresh(true);
+  await refresh();
+  assert.equal(calls, 6);
+});
 
 test('requests arriving during Zepi startup wait for capability and session setup',{timeout:20000},async()=>{
   const dir=await mkdtemp(join(tmpdir(),'zepi-startup-'));

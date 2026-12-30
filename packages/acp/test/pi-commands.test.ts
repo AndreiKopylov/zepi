@@ -158,7 +158,7 @@ test('plugin command history retains order, cancellation and identity without mo
 });
 
 // bun caches ESM across reload; covered by the node run (test:acp:node).
-test('pi argument callbacks and stacked autocomplete providers use the native completion RPC without sending a prompt', {timeout: 20_000, skip:!!process.versions.bun}, async () => {
+test('Node: pi argument callbacks and stacked autocomplete providers use the native completion RPC without sending a prompt', {timeout: 20_000, skip:!!process.versions.bun}, async () => {
   const h = await harness([], {
     native: async () => ({handled: true}), form: async () => ({action: 'cancel'}),
     setup: async cwd => {
@@ -445,7 +445,7 @@ test("model shortlist saves global pi preferences and rejects unmatched patterns
 });
 
 // bun caches ESM across reload; covered by the node run (test:acp:node).
-test("reload reports broken extensions, removes stale commands, and recovers native dialogs", {timeout: 30_000, skip:!!process.versions.bun}, async () => {
+test("Node: reload reports broken extensions, removes stale commands, and recovers native dialogs", {timeout: 30_000, skip:!!process.versions.bun}, async () => {
   const source = `export default pi => pi.registerCommand("reload-check", {
     description: "Reload fixture", handler: async (_args, ctx) => {
       const confirmed = await ctx.ui.confirm("Reload confirmation", "Continue?");

@@ -359,6 +359,24 @@ test("connection model discovery carries provider specs and drops non-chat model
   assert.deepEqual(modelSpec({type:"llm"}), {}, "nothing invented when the provider stays silent");
 });
 
+test("concurrent saves in separate settings instances keep both connections", async t => {
+  const f = await fixture(t);
+  await Promise.all(["first", "second"].map(provider => createPiSettings(f.target).execute({
+    operation:"custom-model", provider, model:"demo", api:"openai-completions", baseUrl:"https://example.invalid/v1",
+  })));
+  assert.deepEqual(Object.keys((await f.get(f.target, "models.json")).providers).sort(), ["first", "second", "zepi-fixture"]);
+});
+
+test("auth-only import cannot bind a credential to an existing custom server", async t => {
+  const f = await fixture(t);
+  const auth = key => ({"zepi-fixture":{type:"api_key", key}});
+  await f.put(f.source, "auth.json", auth("fixture-new"));
+  await f.put(f.target, "auth.json", auth("fixture-old"));
+  await assert.rejects(f.bridge.execute({operation:"import"}), /Cannot verify the server/);
+  assert.deepEqual(await f.get(f.target, "auth.json"), auth("fixture-old"));
+  assert.deepEqual(await f.get(f.target, "models.json"), f.config);
+});
+
 test("import merges models and all auth without mutating the source or dropping target settings", async t => {
   const f=await fixture(t);
   const image={id:"source-model",type:"image",api:"openrouter-images"};
@@ -373,6 +391,7 @@ test("import merges models and all auth without mutating the source or dropping 
   assert.equal(result.defaultModel,"source-model");
   assert.deepEqual((await f.get(f.target,"models.json")).providers["zepi-fixture"].models.find(m=>m.type==="image"),image);
   assert.equal(result.providers.find(p=>p.id==="zepi-fixture").models.length,2);
+  await f.bridge.execute({operation:"import"});
   assert.deepEqual((await f.get(f.target,"auth.json")).anthropic,oauth);
   assert.equal((await f.get(f.target,"auth.json")).openai.key,"keep-key");
   assert.equal((await f.get(f.target,"settings.json")).customSetting.retain,true);

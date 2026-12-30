@@ -3,6 +3,8 @@ import {ModelRuntime, SettingsManager, readStoredCredential, FileSettingsStorage
 import { readFile, readdir, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import lockfile from "proper-lockfile";
+import { isDeepStrictEqual } from "node:util";
 import { installBrowse, repairBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
 import { defaultBrowseDirectory } from "../browser/config.mjs";
 import {httpProxyStatus, mergeHttpProxy, PiHttpSettingsError} from './http-settings.mjs';
@@ -153,6 +155,19 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
   async function execute(request) {
     const operation = request?.operation ?? "status";
     await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!["custom-connection", "import-connection", "remove-connection", "custom-model", "import",
+      "key", "remove-key", "defaults", "enabled-models"].includes(operation)) return run(request, operation);
+    const release = await lockfile.lock(modelsPath, {
+      realpath: false, retries: {retries: 40, minTimeout: 100, maxTimeout: 250},
+    }).catch(error => {
+      if (error.code === "ELOCKED") throw new PiConfigError("Another window is updating connections. Try again.");
+      throw error;
+    });
+    try { return await run(request, operation); }
+    finally { await release(); }
+  }
+
+  async function run(request, operation) {
     if (operation === "theme-status") return status();
     let authRuntime;
     const guardOrigin = async (id, current, baseUrl) => {
@@ -463,6 +478,17 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const credentials = await sourceAuth.list();
       await new ReadOnlyAuthStorage(authPath).list();
       const destination = await validateModels(modelsPath);
+      const importedCredentials = [];
+      for (const {providerId: id} of credentials) {
+        const credential = readStoredCredential(id, join(sourceDirectory, "auth.json"));
+        if (!credential) throw new PiConfigError("Could not read the source credential. Nothing was imported.");
+        const existing = readStoredCredential(id, authPath);
+        if (isDeepStrictEqual(existing, credential)) continue;
+        if (!sourceConfig.providers.get(id)?.baseUrl && (destination.providers.get(id)?.baseUrl || existing)) {
+          throw new PiConfigError("Cannot verify the server for an imported credential. Resolve the conflicting connection before importing.");
+        }
+        importedCredentials.push([id, credential]);
+      }
       const mergedProviders = Object.fromEntries(destination.providers);
       for (const [id, config] of sourceConfig.providers) {
         const current = mergedProviders[id] ?? {};
@@ -486,11 +512,10 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
         if (!model) throw new PiConfigError("The local pi default model is missing from the merged catalog. Nothing was imported.");
         if (thinking && !getSupportedThinkingLevels(model).includes(thinking)) throw new PiConfigError("The local default model does not support its thinking level. Nothing was imported.");
       }
-      const importedCredentials = credentials.map(entry => [entry.providerId, readStoredCredential(entry.providerId, join(sourceDirectory, "auth.json"))]);
       await atomicJson(modelsPath, {providers:mergedProviders});
       const target = AuthStorage.create(authPath);
       for (const [id, credential] of importedCredentials) {
-        if (credential) await target.modify(id, async () => credential);
+        await target.modify(id, async () => credential);
       }
       if (provider && modelId) manager.setDefaultModelAndProvider(provider, modelId);
       if (thinking) manager.setDefaultThinkingLevel(thinking);

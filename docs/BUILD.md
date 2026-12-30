@@ -95,16 +95,19 @@ Packaged copies intentionally omit `node_modules` and ACP tests; pi settings and
 ```powershell
 npm run check
 npm run test:acp        # Bun; unset OPENCODE_API_KEY first for a clean test environment
+npm run test:acp:node   # Windows; also covered by CI
 npm run test:runtime
 .\scripts\win-check.cmd # link-free Rust check; optionally pass a crate name
 cargo test --workspace --locked --manifest-path native/overlay/vendor/gridcraft/Cargo.toml
 .\scripts\win-test-zepiui.cmd # full native UI unit suite; run native.py prepare first
 ```
 
-The runtime tests look for Zepi in Program Files and the compiled agent in the default
-sibling `zepi-build` directory. For custom paths, set `ZEPI_TEST_EXE` and `ZEPI_AGENT_EXE`
-before running them. Close Zepi first. Set `ZEPI_BROWSE_CLI` for `npm run doctor` if the
-browse checkout is not next to this repository.
+The runtime tests look for Zepi in the Windows installer registry and then Program Files.
+For `agent.exe` they prefer the sibling `zepi-build/release-fast` build before the installed copy.
+Override these paths with `ZEPI_TEST_EXE` and `ZEPI_AGENT_EXE`. Close Zepi first. Missing binaries
+are skipped in the regular suite unless overridden. `npm run test:lifecycle` and `npm run test:codemode`
+require the respective executable. Set `ZEPI_BROWSE_CLI` for `npm run doctor` if the browse checkout
+is not next to this repository.
 
 The `tests` workflow runs gridcraft in a separate job on pushes to `main`/`develop` and on pull
 requests. For the slower `zepi_ui` suite, run **Zepi UI tests** manually from `main` or `develop` in
@@ -113,13 +116,15 @@ GitHub Actions. It requires a dedicated, isolated self-hosted Windows x64 runner
 `win-test-zepiui.cmd`. The workflow installs the pinned Rust toolchain, prepares the overlay, and
 stages WebRTC and the MSVC shim. Do not expose this runner to untrusted pull request workflows.
 
-On Windows, use `npm run test:acp:node` only to diagnose ACP cases skipped on Bun.
-It runs the affected test files one at a time at BelowNormal priority and is not part of CI
-or deployment. Do not run it alongside a build.
+`npm run test:acp` discovers ACP tests except `ecosystem.test.ts` (run `npm run test:ecosystem`
+with the external plugins installed). On Windows `npm run test:acp:node` runs only the three
+Node-specific network and extension cases skipped by Bun. Do not run it alongside a build.
 
-For a built dev bundle, use `npm run smoke -- --root <dev-bundle>` (`--full` adds preview/shell
-checks). An installed copy or a portable ZIP is not a smoke-test target: it lacks the dev modules
-and fixtures. Run `prepare` before checking or testing modified Rust overlay code.
+After building, run `npm run smoke` from the repository or add `-- --root <dev-bundle>` for a dev deploy.
+Browse checks cover relay configuration and download verification, not a live Chromium session.
+`npm run smoke -- --full` also covers settings, extensions, session ownership, codemode, errors, MCP
+and editor files. An installed copy or a portable ZIP lacks the dev modules and tests needed for smoke.
+Run `prepare` before checking or testing modified Rust overlay code.
 
 If linking fails with `os error 5`, close the running `zepi.exe`. For `LNK1318 PDB LIMIT`, check
 free space in the target directory. `powershell -File scripts\prune-deps.ps1 -DryRun` estimates how

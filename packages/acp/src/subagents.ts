@@ -1,7 +1,7 @@
 import {appendZepiEntry} from './session-persistence.ts';
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFile, readdir } from "node:fs/promises";
+import { open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { RequestError, type AgentContext, type McpServer, type SessionUpdate, type SessionConfigOption, type ContentBlock } from "@agentclientprotocol/sdk";
@@ -45,6 +45,92 @@ interface Relation {
   rootSessionId?: string; groupId?: string; depth?: number; inheritedTools?: string[]; role?: AgentRole; attempt?: number;
 }
 interface Session { pi: AgentSession; host?: Host }
+
+function childRecord(line: Buffer): Relation | undefined {
+  try {
+    const entry = JSON.parse(line.toString("utf8"));
+    if (entry?.type === "custom" && entry.customType === SUBAGENT_RECORD && entry.data?.kind === "child") return entry.data;
+  } catch { /* The last journal entry can still be in flight. */ }
+}
+
+type JournalIndex = {stamp: string; offset: number; length: number};
+
+export async function restoreRelations(directory: string) {
+  const relations = new Map<string, Relation>();
+  const cache = join(directory, ".zepi-relations-v1.json");
+  const previous = new Map<string, JournalIndex>();
+  try {
+    const entries = JSON.parse(await readFile(cache, "utf8"));
+    for (const [name, entry] of entries) previous.set(name, entry);
+  } catch { previous.clear(); }
+  const index = new Map<string, JournalIndex>();
+  const names = await readdir(directory).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  let changed = false;
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) continue;
+    const path = join(directory, name);
+    try {
+      const info = await stat(path, {bigint: true});
+      const stamp = [info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+      const hit = previous.get(name);
+      if (hit?.stamp === stamp) {
+        if (hit.offset === -1 && hit.length === 0) {
+          index.set(name, hit);
+          continue;
+        }
+        if (Number.isSafeInteger(hit.offset) && hit.offset >= 0 && Number.isSafeInteger(hit.length)
+            && hit.length > 0 && hit.offset + hit.length <= Number(info.size)) {
+          const file = await open(path, "r");
+          try {
+            const line = Buffer.alloc(hit.length);
+            const {bytesRead} = await file.read(line, 0, line.length, hit.offset);
+            const child = bytesRead === line.length && childRecord(line);
+            if (child) {
+              relations.set(child.childSessionId, child);
+              index.set(name, hit);
+              continue;
+            }
+          } finally { await file.close(); }
+        }
+      }
+      changed = true;
+      const source = await readFile(path);
+      let offset = -1, length = 0;
+      for (let end = source.length; end > 0;) {
+        const pos = source.lastIndexOf(SUBAGENT_RECORD, end - 1);
+        if (pos < 0) break;
+        const start = pos === 0 ? 0 : source.lastIndexOf(10, pos - 1) + 1;
+        const newline = source.indexOf(10, pos);
+        const line = source.subarray(start, newline < 0 ? source.length : newline);
+        const child = childRecord(line);
+        if (child) {
+          relations.set(child.childSessionId, child);
+          offset = start;
+          length = line.length;
+          break;
+        }
+        end = start;
+      }
+      index.set(name, {stamp, offset, length});
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  if (changed || previous.size !== index.size) {
+    const tmp = cache + "." + randomUUID() + ".tmp";
+    try {
+      await writeFile(tmp, JSON.stringify([...index]), {mode:0o600});
+      await rename(tmp, cache);
+    } catch (error) {
+      console.error("Could not cache session offsets", error);
+      await rm(tmp, {force:true}).catch(() => {});
+    }
+  }
+  return relations;
+}
 type State = "Queued" | "Running" | "Stopping" | "Completed" | "Failed" | "Cancelled" | "Blocked";
 interface Job {title?: string; task: string; agent?: string}
 interface Row {job: Job; role: AgentRole; id: string; state: State; output?: string; relation?: Relation; started?: number; duration?: number; model?: string; tokens?: number; cost?: number; inputs?: string[]}
@@ -58,7 +144,8 @@ const textContent = (text: string) => [{type: "content" as const, content: {type
 
 /** Reuse pi sessions and the ACP turn boundary for every child, including retries. */
 export function createSubagents(agentDir: string, sessionDir: string) {
-  const sessions = new Map<string, Session>(), relations = new Map<string, Relation>();
+  const sessions = new Map<string, Session>();
+  let relations = new Map<string, Relation>();
   const awaitingPrompts = new Set<string>(), running = new Map<string, Row>();
   const activeCounts = new Map<string, number>();
   const completions = new Map<string, Promise<void>>();
@@ -244,14 +331,7 @@ export function createSubagents(agentDir: string, sessionDir: string) {
     },
     async connect(value: Server) {
       server = value;
-      for (const name of await readdir(sessionDir).catch(() => [] as string[])) {
-        if (!name.endsWith(".jsonl")) continue;
-        const source = await readFile(join(sessionDir, name), "utf8");
-        for (const line of source.split("\n")) try {
-          const entry = JSON.parse(line);
-          if (entry.type === "custom" && entry.customType === SUBAGENT_RECORD && entry.data?.kind === "child") relations.set(entry.data.childSessionId, entry.data);
-        } catch { /* A truncated final journal line is not a relation. */ }
-      }
+      relations = await restoreRelations(sessionDir);
       const create = server.agent.newSession.bind(server.agent);
       server.agent.newSession = async ctx => {const result = await create(ctx); mcpServers.set(result.sessionId, ctx.params.mcpServers); return result;};
       const load = server.agent.loadSession.bind(server.agent);

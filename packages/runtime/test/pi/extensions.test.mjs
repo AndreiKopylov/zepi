@@ -13,7 +13,7 @@ test("pi package lifecycle preserves filters, queues changes while loaded, and m
   await writeFile(join(pkg, "package.json"), JSON.stringify({name:"pi-fixture",version:"1.0.0",pi:{extensions:["extension.js"],skills:["SKILL.md"]}}));
   await writeFile(join(pkg, "extension.js"), "export default () => {};\n");
   await writeFile(join(pkg, "SKILL.md"), "---\nname: fixture-skill\ndescription: Test installed skill\n---\nFixture instructions.\n");
-  await writeFile(join(agent, "settings.json"), JSON.stringify({zepi:{fullAccess:false},defaultThinkingLevel:"high"}));
+  await writeFile(join(agent, "settings.json"), JSON.stringify({customSetting:{retain:true},defaultThinkingLevel:"high"}));
   const center = createExtensionCenter(agent);
   try {
     let state = await center.execute({operation:"install",source:pkg});
@@ -34,7 +34,7 @@ test("pi package lifecycle preserves filters, queues changes while loaded, and m
     state = await center.execute(); assert.equal(state.packages.length, 0); assert.equal(state.pending.length,0);
     await releaseNext();
     const config = JSON.parse(await readFile(join(agent,"settings.json"),"utf8"));
-    assert.equal(config.zepi.fullAccess,false); assert.equal(config.defaultThinkingLevel,"high");
+    assert.equal(config.customSetting.retain,true); assert.equal(config.defaultThinkingLevel,"high");
     await assert.rejects(center.execute({operation:"install",source:"https://github.com/example/plugin"}), /npm/);
   } finally {await rm(dir,{recursive:true,force:true});}
 });

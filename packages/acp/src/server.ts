@@ -38,9 +38,7 @@ export const sweepDeadRuntimes = (root: string) => (async () => {
 })();
 
 // Explicit commands and delayed file events share one queue and one revision.
-function watchModelsFile(paths: string[], onChange: () => Promise<void>) {
-  const names = new Set(paths.map(path => basename(path)));
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export function catalogRefreshQueue(paths: string[], onChange: () => Promise<boolean>) {
   let revision = "";
   let pending = Promise.resolve();
   const refresh = (force = false) => {
@@ -55,14 +53,22 @@ function watchModelsFile(paths: string[], onChange: () => Promise<void>) {
         }
       }))).join("|");
       if (!force && key === revision) return;
-      await onChange();
-      revision = key;
+      revision = "";
+      if (await onChange()) revision = key;
     });
     pending = next.catch(() => {});
     return next;
   };
+  return refresh;
+}
+
+function watchModelsFile(paths: string[], onChange: () => Promise<boolean>) {
+  const refresh = catalogRefreshQueue(paths, onChange);
+  const names = new Set(paths.map(path => basename(path)));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let watcher: ReturnType<typeof watch> | undefined;
   try {
-    const watcher = watch(dirname(paths[0] ?? "."), (_event, file) => {
+    watcher = watch(dirname(paths[0] ?? "."), (_event, file) => {
       if (file && !names.has(file)) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { void refresh().catch(error => console.error("model catalog reload failed", error)); }, 500);
@@ -72,7 +78,10 @@ function watchModelsFile(paths: string[], onChange: () => Promise<void>) {
   } catch (error) {
     console.error("models.json watch unavailable", error);
   }
-  return refresh;
+  return {refresh, close() {
+    watcher?.close();
+    if (timer) clearTimeout(timer);
+  }};
 }
 
 export async function startZepiAgent(agentDir: string, sessionDir: string, stream?: Stream, modelRuntime?: ModelRuntime) {
@@ -85,22 +94,11 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
   let supportsNativeUi = false;
   const subagents = createSubagents(agentDir, sessionDir);
   const mcp = createMcpConnector(agentDir);
-  // Skip the per-session local catalog rebuild when models/settings/auth are unchanged.
-  let catalogKey = "";
   const browseSelfHeal = async () => {
     const cfg = await browserEnvironment(agentDir);
     if (cfg.backend !== "browse") return;
     await ensureBrowseMcp(agentDir, cfg.browseDir, cfg.browseTools);
     await ensureRelayMode(cfg.browseDir, cfg.browseTools);
-  };
-  const refreshModelsIfChanged = async () => {
-    const key = (await Promise.all(["models.json", "settings.json", "auth.json"].map(async f => {
-      try { return (await stat(join(agentDir, f))).mtimeMs; } catch { return 0; }
-    }))).join(":");
-    if (key === catalogKey) return;
-    catalogKey = key;
-    await runtime.refresh({ allowNetwork: false });
-    void browseSelfHeal().catch(e => console.error("browse self-heal failed", e));
   };
   const deliveries = new Map<string, ReturnType<typeof createDeliveryLedger>>();
   const clientReady = new Promise<AgentContext>(resolve => { connectClient = resolve; });
@@ -130,7 +128,7 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
         const images = codemodeImages();
         // Settings are owned by pi. New tasks see credentials/models changed in
         // Zepi's settings without replacing the model of an active conversation.
-        await refreshModelsIfChanged();
+        await refreshCatalogScope();
         // Let pi resolve explicit lists, +/- modifiers, pending registrations and
         // reload additions. Only the absent-setting fallback is Zepi-specific.
         if (options.settingsManager) {
@@ -278,13 +276,20 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
   server.agent.newSession = async context => create(await withMcp(context));
   server.agent.loadSession = async context => load(await withMcp(context));
   connectClient(server.connection.client);
-  const refreshCatalogScope = watchModelsFile(
-    ["models.json", "settings.json", ".zepi-catalog-refresh"].map(file => join(agentDir, file)),
+  const {refresh: refreshCatalogScope, close: closeWatcher} = watchModelsFile(
+    ["models.json", "settings.json", "auth.json", ".zepi-catalog-refresh"].map(file => join(agentDir, file)),
     async () => {
-      await runtime.refresh({ allowNetwork: false });
+      const result = await runtime.refresh({ allowNetwork: false });
       await server.agent.refreshGlobalModelScope();
+      void browseSelfHeal().catch(error => console.error("browse self-heal failed", error));
+      return !result.aborted && !result.errors.size && !runtime.getError();
     },
   );
+  const dispose = server.agent.dispose.bind(server.agent);
+  server.agent.dispose = () => {
+    closeWatcher();
+    return dispose();
+  };
   void refreshModelCatalogs(runtime).then(() => server.agent.refreshGlobalModelScope())
     .catch((error: unknown) => console.error("background model catalog refresh failed", error));
   void browseSelfHeal().catch((error: unknown) => console.error("browse self-heal failed", error));

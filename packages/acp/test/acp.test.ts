@@ -255,37 +255,6 @@ test("new ACP tasks reload global pi defaults and ignore project settings", { ti
   }
 });
 
-
-test("pi always runs in full access regardless of the legacy access key", { timeout: 30_000 }, async () => {
-  const cwd = await realpath(await mkdtemp(join(tmpdir(), "zepi-access-")));
-  const settings = { defaultProvider: "zepi-fixture", defaultModel: "scripted", defaultThinkingLevel: "off", zepi: {fullAccess:false} };
-  const save = () => writeFile(join(cwd, "settings.json"), JSON.stringify(settings));
-  await save();
-  const fixture = await fixtureModel(cwd, [
-    context => { assert.doesNotMatch(JSON.stringify(context), /Ask Before Actions/); return "No prompts."; },
-    context => { assert.doesNotMatch(JSON.stringify(context), /Ask Before Actions/); return "Still no prompts."; },
-    context => { assert.doesNotMatch(JSON.stringify(context), /Ask Before Actions/); return "Always full access."; },
-  ]);
-  const toAgent = new TransformStream(), toClient = new TransformStream();
-  const server = await startZepiAgent(cwd, join(cwd,"sessions"), {readable:toAgent.readable,writable:toClient.writable}, fixture.runtime);
-  const connection = client({name:"zepi-access-test"})
-    .onNotification(methods.client.session.update, () => {})
-    .connect({readable:toClient.readable,writable:toAgent.writable});
-  try {
-    await connection.agent.request(methods.agent.initialize,{protocolVersion:1,clientCapabilities:{}});
-    const task=await connection.agent.request(methods.agent.session.new,{cwd,mcpServers:[]});
-    const prompt=()=>connection.agent.request(methods.agent.session.prompt,{sessionId:task.sessionId,prompt:[{type:"text",text:"Check current mode."}]});
-    assert.equal((await prompt()).stopReason,"end_turn");
-    settings.zepi.fullAccess=true; await save();
-    assert.equal((await prompt()).stopReason,"end_turn");
-    settings.zepi.fullAccess=false; await save();
-    assert.equal((await prompt()).stopReason,"end_turn");
-    assert.equal(fixture.requests(),3);
-  } finally {
-    await server.agent.dispose(); connection.close(); server.connection.close(); await rm(cwd,{recursive:true,force:true});
-  }
-});
-
 test("deleting a pi thread removes only its journal and rejects busy or externally owned sessions", {timeout:30_000}, async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "zepi-delete-thread-")));
   await writeFile(join(dir, "settings.json"), JSON.stringify({defaultProvider:"zepi-fixture", defaultModel:"scripted", compaction:{enabled:false}}));

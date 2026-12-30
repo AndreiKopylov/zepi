@@ -167,7 +167,13 @@ impl gpui::Render for SheetView {
 
         let search_bar = self.search_open.then(|| {
             let n = self.search_matches.len();
-            let label = if n == 0 { "No results".to_string() } else { format!("{}/{}", self.search_current + 1, n) };
+            let label = if self.search_task.is_some() {
+                "Searching…".to_string()
+            } else if n == 0 {
+                "No results".to_string()
+            } else {
+                format!("{}/{}", self.search_current + 1, n)
+            };
             let view = cx.entity();
             let search_focus = self.focus_handle.clone();
             let mut bar = ui::h_flex()
@@ -493,7 +499,7 @@ impl gpui::Render for SheetView {
                             text_div = text_div.underline();
                         }
                         let mut rich_total: Option<f32> = None;
-                        let cell_hits: Vec<(usize, usize)> = if self.search_open { self.search_matches.iter().filter(|m| m.0 == row && m.1 == col).map(|m| (m.2, m.3)).collect() } else { Vec::new() };
+                        let cell_hits = cell_matches(&self.search_matches, row, col);
                         let cur_hit: Option<(usize, usize)> = if self.search_open { self.search_matches.get(self.search_current).filter(|m| m.0 == row && m.1 == col).map(|m| (m.2, m.3)) } else { None };
                         let editing_this = self.editing && row == self.edit_row && col == self.edit_col;
                         let edit_rs;

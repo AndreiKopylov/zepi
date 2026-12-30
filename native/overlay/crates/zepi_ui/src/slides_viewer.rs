@@ -1959,21 +1959,29 @@ use persistence::SlidesViewerDb;
 /// hit: byte offsets for slicing, char counts only for geometry - mixing them
 /// panics on multibyte text.
 pub(crate) fn scan_char_matches(text: &str, query_lower: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
     if query_lower.is_empty() {
-        return out;
+        return Vec::new();
     }
     let lower = text.to_lowercase();
-    let q_chars = query_lower.chars().count();
-    let mut from = 0usize;
-    while let Some(found) = lower[from..].find(query_lower) {
-        let b_start = from + found;
-        let b_end = b_start + query_lower.len();
-        let ms = lower[..b_start].chars().count();
-        out.push((ms, ms + q_chars));
-        from = b_end;
+    let mut matches = lower.match_indices(query_lower);
+    if text.is_ascii() {
+        return matches.map(|(start, hit)| (start, start + hit.len())).collect();
     }
-    out
+    let Some(first) = matches.next() else { return Vec::new() };
+    // A single original character can expand into multiple lowercase characters.
+    let mut chars = text.chars().enumerate();
+    let (mut index, mut end) = (0, 0);
+    let mut original_index = |byte: usize| {
+        while end <= byte {
+            let Some((i, ch)) = chars.next() else { break };
+            index = i;
+            end += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        }
+        index
+    };
+    std::iter::once(first).chain(matches).map(|(start, hit)| {
+        (original_index(start), original_index(start + hit.len() - 1) + 1)
+    }).collect()
 }
 
 #[cfg(test)]
@@ -2024,10 +2032,9 @@ mod tests {
 
     #[test]
     fn lowercase_can_change_length() {
-        // Turkish dotted capital lowercases to two chars; must not panic or invert ranges
-        for (s, e) in scan_char_matches("İstanbul istanbul", "istanbul") {
-            assert!(s < e);
-        }
+        assert_eq!(scan_char_matches("İstanbul istanbul", "istanbul"), [(9, 17)]);
+        assert_eq!(scan_char_matches("İİ", "i"), [(0, 1), (1, 2)]);
+        assert_eq!(scan_char_matches("İ🚀İ", "i\u{307}"), [(0, 1), (2, 3)]);
     }
 
     #[test]

@@ -710,7 +710,7 @@ pub struct SheetView {
     refocus_root: bool,
     search_matches: Vec<(u32, u32, usize, usize)>,
     search_current: usize,
-    search_query: String,
+    search_task: Option<Task<()>>,
     grid_origin: Point<gpui::Pixels>,
     grid_size: Point<gpui::Pixels>,
     watch_task: Option<Task<()>>,
@@ -725,6 +725,12 @@ pub struct SheetView {
 }
 
 
+
+fn cell_matches(hits: &[(u32, u32, usize, usize)], row: u32, col: u32) -> Vec<(usize, usize)> {
+    // Gridcraft iterates stored cells in row-major order.
+    let first = hits.partition_point(|m| (m.0, m.1) < (row, col));
+    hits[first..].iter().take_while(|m| (m.0, m.1) == (row, col)).map(|m| (m.2, m.3)).collect()
+}
 
 impl SheetView {
     pub fn new(item: Entity<SheetItem>, project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
@@ -767,7 +773,7 @@ impl SheetView {
             refocus_root: false,
             search_matches: Vec::new(),
             search_current: 0,
-            search_query: String::new(),
+            search_task: None,
             grid_origin: Point::default(),
             grid_size: Point::default(),
             watch_task: None,
@@ -781,6 +787,16 @@ impl SheetView {
             caret_task: None,
         };
         this.clamp_sel(cx);
+        let mut revision = this.item.read(cx).revision.current;
+        cx.observe(&this.item, move |this, item, cx| {
+            let current = item.read(cx).revision.current;
+            if revision != current {
+                revision = current;
+                if this.search_open {
+                    this.recompute_search(false, cx);
+                }
+            }
+        }).detach();
         // Worktree events can be missed when a writer replaces the file (Office and
         // python-pptx save by rename-over), so the visible file is polled as well.
         cx.spawn(async move |this, cx| loop {
@@ -874,6 +890,9 @@ impl SheetView {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.select_sheet(self.sheet.min(last), cx);
+        if self.search_open {
+            self.recompute_search(false, cx);
+        }
     }
 
     fn worksheet<'a>(&self, cx: &'a App) -> Option<&'a Sheet> {
@@ -901,6 +920,9 @@ impl SheetView {
     fn select_sheet(&mut self, sheet: usize, cx: &mut Context<Self>) {
         if self.sheet != sheet {
             self.sheet = sheet;
+            if self.search_open {
+                self.recompute_search(false, cx);
+            }
             self.scroll.reset();
             let (row, col) = self.used_bounds(cx);
             self.sel_row = self.sel_row.min(row);
@@ -991,9 +1013,6 @@ impl SheetView {
         });
         if applied {
             self.select_sheet(entry.sheet, cx);
-            if self.search_open && matches!(&entry.op, SheetOp::Structure { .. }) {
-                self.recompute_search(cx);
-            }
         }
         applied
     }
@@ -1298,40 +1317,55 @@ impl SheetView {
                 let editor = cx.new(|cx| Editor::single_line(window, cx));
                 cx.subscribe(&editor, |this, _ed, ev, cx| {
                     if matches!(ev, editor::EditorEvent::BufferEdited) {
-                        this.recompute_search(cx);
+                        this.recompute_search(true, cx);
                     }
                 }).detach();
                 self.search_editor = Some(editor);
             }
             self.focus_search_on_render = true;
-            self.recompute_search(cx);
+            self.recompute_search(true, cx);
         } else {
             self.search_editor = None;
             self.search_matches.clear();
-            self.search_query.clear();
+            self.search_task = None;
             window.focus(&self.focus_handle, cx);
         }
         cx.notify();
     }
 
-    fn recompute_search(&mut self, cx: &mut Context<Self>) {
-        let q = self.search_editor.as_ref().map(|e| e.read(cx).text(cx)).unwrap_or_default().trim().to_lowercase();
-        self.search_query = q.clone();
+    fn recompute_search(&mut self, jump: bool, cx: &mut Context<Self>) {
+        self.search_task = None;
         self.search_matches.clear();
         self.search_current = 0;
-        if !q.is_empty() {
-            if let Some(sheet) = self.item.read(cx).wb.as_ref().and_then(|wb| wb.sheet(self.sheet)) {
-                for (at, cell) in sheet.cells.iter() {
-                    for (ms, me) in crate::slides_viewer::scan_char_matches(&cell.bar_text(), &q) {
-                        self.search_matches.push((at.row, at.col, ms, me));
+        cx.notify();
+        let query = self.search_editor.as_ref().map(|e| e.read(cx).text(cx)).unwrap_or_default().trim().to_lowercase();
+        if query.is_empty() { return; }
+        let sheet = self.sheet;
+        let revision = self.item.read(cx).revision.current;
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let Ok(Some(snapshot)) = this.update(cx, |this, cx| {
+                this.item.read(cx).wb.as_ref()?.sheets.get(sheet).cloned()
+            }) else { return };
+            let hits = cx.background_executor().spawn(async move {
+                let mut hits = Vec::new();
+                for (at, cell) in snapshot.cells.iter() {
+                    for (start, end) in crate::slides_viewer::scan_char_matches(&cell.bar_text(), &query) {
+                        hits.push((at.row, at.col, start, end));
                     }
                 }
-            }
-        }
-        if !self.search_matches.is_empty() {
-            self.jump_to_match(cx);
-        }
-        cx.notify();
+                hits
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.search_task = None;
+                if this.sheet != sheet || this.item.read(cx).revision.current != revision { return; }
+                this.search_matches = hits;
+                if jump && !this.editing {
+                    this.jump_to_match(cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -2484,6 +2518,14 @@ mod tests {
         assert!(sheet.cell(start).is_none());
         assert_eq!(sheet.value(middle), Value::Number(1.0));
         assert_eq!(sheet.value(end), Value::Number(2.0));
+    }
+
+    #[test]
+    fn search_hits_are_limited_to_the_requested_cell() {
+        let hits = [(1, 9, 0, 1), (2, 0, 0, 1), (2, 0, 3, 4), (2, 2, 1, 2)];
+        assert_eq!(cell_matches(&hits, 2, 0), [(0, 1), (3, 4)]);
+        assert!(cell_matches(&hits, 2, 1).is_empty());
+        assert!(cell_matches(&hits, 3, 0).is_empty());
     }
 
     #[test]

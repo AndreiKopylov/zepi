@@ -8,10 +8,19 @@ All notable changes to Zepi are documented here. The format follows
 
 ### Changed
 
-- Avoid redundant model catalog work when saving settings or running `/scoped-models`.
+- Avoid redundant model catalog refreshes when opening chats, saving settings or running `/scoped-models`.
+- Speed up agent startup by indexing subagent records instead of rereading unchanged chat histories.
+  The index contains file metadata and offsets, not conversation text.
+- Search spreadsheets in the background and look up highlights by cell while scrolling.
 
 ### Fixed
 
+- Keep spreadsheet search results current after edits, sheet changes and workbook reloads.
+- Highlight the correct characters in spreadsheets, documents and slides when lowercasing expands a character.
+- Prevent concurrent settings windows from overwriting each other's connection changes.
+- Reject conflicting credential imports when the source server cannot be verified.
+- Allow agent startup to continue if a session file disappears during indexing.
+- Retry failed catalog refreshes and release file watchers when the agent shuts down.
 - Reopen tasks with damaged ownership records once the two-minute lease expires, without
   changing their saved conversations.
 - Include the HTML templates and scripts required by `/export` in Windows builds.

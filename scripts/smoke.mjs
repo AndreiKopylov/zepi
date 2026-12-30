@@ -1,7 +1,7 @@
-// P0 bundle smoke: seeding check -> ACP newSession -> browser -> preview run.
+// Check the dev bundle seeds, ACP and browse integration.
 // Usage: node scripts/smoke.mjs [--root <zepi root>] [--skip-browser] [--full]
 // Default root is the repository; pass the bundle dir with --root to check a deploy.
-// Default suites are the fast P0 legs; --full adds the preview/shell leg (real Chromium and builds).
+// --full adds model settings, extensions, session ownership, tools and MCP.
 import {spawnSync} from 'node:child_process';
 import {readdir, stat} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
@@ -67,27 +67,38 @@ try {
   ok('cli.js is fresh');
 } catch (error) { fail('cli.js freshness', String(error?.message ?? error)); }
 
-// Chained suites with a scripted model: session open/prompt, tools, subagents,
-// /compact /model /thinking and real browser open/snapshot/click.
-step('ACP + browser suites');
+step(full ? 'extended suites' : 'core suites');
 const suites = [
   'packages/acp/test/acp-startup.test.ts',
   'packages/acp/test/editor-query.test.ts',
   'packages/acp/test/pi-commands.test.ts',
   'packages/acp/test/subagents.test.ts',
-  ...(skipBrowser ? [] : ['packages/acp/test/browser.test.ts']),
+  ...(skipBrowser ? [] : ['packages/runtime/test/browse-mcp.test.mjs', 'packages/runtime/test/browse-verify.test.mjs']),
+  ...(full ? [
+    'packages/runtime/test/pi/settings.test.mjs',
+    'packages/runtime/test/pi/extensions.test.mjs',
+    'packages/acp/test/session-owner.test.ts',
+    'packages/acp/test/codemode.test.ts',
+    'packages/acp/test/errors.test.ts',
+    'packages/acp/test/mcp.test.ts',
+    'packages/acp/test/mcp-structured-result.test.ts',
+    'packages/acp/test/editor-files.test.ts',
+  ] : []),
 ];
 try {
   // Suites must not see machine credentials: drop every key-like variable, not a hardcoded list.
   const env = {...process.env};
   for (const key of Object.keys(env)) if (/api[_-]?key|auth[_-]?token|secret|private[_-]?key/i.test(key)) delete env[key];
   // Run with bun like test:acp: node/tsx trips on one fixture subtest, bun does not.
-  const run = spawnSync('bun', ['test', ...suites], {cwd: root, env, shell: true, stdio: 'pipe', encoding: 'utf8', timeout: 600_000});
+  for (const suite of suites) await stat(join(root, suite));
+  const run = spawnSync('bun', ['test', ...suites], {cwd: root, env, stdio: 'pipe', encoding: 'utf8', timeout: 600_000});
+  if (run.error) throw run.error;
   const out = run.stdout + run.stderr;
   const pass = out.match(/(\d+) pass/)?.[1] ?? '?';
   const failedNames = out.split('\n').filter((l) => l.startsWith('(fail)')).map((l) => l.replace(/^\(fail\)\s*/, '').replace(/\s*\[\d+.*\]$/, '').trim());
   if (run.status !== 0 && !failedNames.length) throw new Error(mask(out.slice(-500)));
   if (failedNames.length) throw new Error(mask(`failures (${failedNames.length}):\n` + failedNames.map((n) => `  - ${n}`).join('\n')));
+  if (!(Number(pass) > 0)) throw new Error("No passing tests reported by Bun");
   ok(`${pass} tests pass`);
 } catch (error) { fail('suites', String(error?.message ?? error)); }
 
