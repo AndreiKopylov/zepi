@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {test} from 'node:test';
-import {mkdtemp, readFile, readdir, realpath, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, realpath, rename, rm, utimes, writeFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -141,6 +141,27 @@ test('a stale ownership record is taken over instead of blocking the task foreve
     await ownership.release();
     assert.deepEqual(await readdir(join(dir,'session-owners')),[]);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('damaged ownership records block fresh claims and allow only one stale takeover', async t => {
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'zepi-owner-damaged-')));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const claim=sessionOwners(dir);
+  const file=leasePath(dir,'task');
+  await (await claim('task')).release();
+  for (const raw of ['', '\0'.repeat(98), '{"pid":', '{}', '{"pid":1,"token":"x","updatedAt":"bad"}']) {
+    await writeFile(file,raw);
+    await assert.rejects(claim('task'),/ownership record is damaged/);
+    assert.equal(await readFile(file,'utf8'),raw);
+    const expired=new Date(Date.now()-180_000);
+    await utimes(file,expired,expired);
+    const results=await Promise.allSettled([claim('task'),claim('task')]);
+    const winner=results.find(result=>result.status==='fulfilled');
+    const loser=results.find(result=>result.status==='rejected');
+    assert.ok(winner && loser);
+    assert.match(loser.reason.message,/already open/);
+    await winner.value.release();
+  }
 });
 
 test('a live lease from the same Zepi instance cannot be taken over', {timeout:10_000}, async () => {

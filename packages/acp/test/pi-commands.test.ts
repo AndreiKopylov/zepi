@@ -16,7 +16,7 @@ import {createPiUIState} from '../src/pi-ui-state.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createServer} from 'node:http';
 import {ModelRuntime as PiModelRuntime} from '@earendil-works/pi-coding-agent';
-import {createPiSettings} from '../../runtime/src/pi/settings.mjs';
+import {bundledVersion,createPiSettings} from '../../runtime/src/pi/settings.mjs';
 
 async function harness(steps: FixtureStep[] = [], options: {
   setup?: (cwd: string) => Promise<void>;
@@ -158,7 +158,7 @@ test('plugin command history retains order, cancellation and identity without mo
 });
 
 // bun caches ESM across reload; covered by the node run (test:acp:node).
-test('pi argument callbacks and stacked autocomplete providers use the native completion RPC without sending a prompt', {timeout: 20_000, skip:!!process.versions.bun}, async () => {
+test('Node: pi argument callbacks and stacked autocomplete providers use the native completion RPC without sending a prompt', {timeout: 20_000, skip:!!process.versions.bun}, async () => {
   const h = await harness([], {
     native: async () => ({handled: true}), form: async () => ({action: 'cancel'}),
     setup: async cwd => {
@@ -428,8 +428,11 @@ test("model shortlist saves global pi preferences and rejects unmatched patterns
     assert.match(h.text(a.sessionId), /Global model shortlist: zepi-fixture\/\*/);
     const saved = await readFile(join(h.cwd, "settings.json"), "utf8");
     assert.deepEqual(JSON.parse(saved).enabledModels, ["zepi-fixture/*"]);
-    assert.ok(h.updates.some(({update}) => update.sessionUpdate === "config_option_update" && JSON.stringify(update.configOptions).includes('"preferred":["zepi-fixture/scripted"]')));
-    assert.ok(h.updates.some(({sessionId,update}) => sessionId===b.sessionId && update.sessionUpdate === "config_option_update" && JSON.stringify(update.configOptions).includes('"preferred":["zepi-fixture/scripted"]')));
+    await delay(700);
+    for (const task of [a,b]) {
+      const updates=h.updates.filter(({sessionId,update}) => sessionId===task.sessionId && update.sessionUpdate === "config_option_update" && JSON.stringify(update.configOptions).includes('"preferred":["zepi-fixture/scripted"]'));
+      assert.equal(updates.length,1);
+    }
     await assert.rejects(h.prompt(a.sessionId, "/scoped-models missing/no-such-model"));
     assert.match(h.text(a.sessionId), /Unmatched model patterns/);
     assert.equal(await readFile(join(h.cwd, "settings.json"), "utf8"), saved);
@@ -442,7 +445,7 @@ test("model shortlist saves global pi preferences and rejects unmatched patterns
 });
 
 // bun caches ESM across reload; covered by the node run (test:acp:node).
-test("reload reports broken extensions, removes stale commands, and recovers native dialogs", {timeout: 30_000, skip:!!process.versions.bun}, async () => {
+test("Node: reload reports broken extensions, removes stale commands, and recovers native dialogs", {timeout: 30_000, skip:!!process.versions.bun}, async () => {
   const source = `export default pi => pi.registerCommand("reload-check", {
     description: "Reload fixture", handler: async (_args, ctx) => {
       const confirmed = await ctx.ui.confirm("Reload confirmation", "Continue?");
@@ -476,8 +479,9 @@ test("exports use pi formats, refuse overwrite and clean temporary files; change
     const a = await h.newTask();
     await h.prompt(a.sessionId, "/name Export fixture");
     for (const extension of ["html", "jsonl"]) {
-      const path = join(h.cwd, `fixture export.${extension}`);
+      const path = join(h.cwd, `fixture #1 [export].${extension}`);
       await h.prompt(a.sessionId, `/export "${path}"`);
+      assert.ok(h.text(a.sessionId).includes("fixture%20%231%20"));
       const exported = await readFile(path, "utf8");
       if (extension === "html") assert.match(exported, /<!DOCTYPE html>/i);
       else assert.equal(JSON.parse(exported.trim().split("\n")[0]!).id, a.sessionId);
@@ -490,7 +494,7 @@ test("exports use pi formats, refuse overwrite and clean temporary files; change
     assert.equal(exports.length, 1);
     assert.ok(exports[0]?.endsWith(".html"));
     await h.prompt(a.sessionId, "/changelog");
-    assert.match(h.text(a.sessionId), /## \[\d+\.\d+\.\d+\]/);
+    assert.ok(h.text(a.sessionId).includes('## [' + bundledVersion + ']'));
     assert.equal(h.requests(), 0);
   } finally { await h.dispose(); }
 });

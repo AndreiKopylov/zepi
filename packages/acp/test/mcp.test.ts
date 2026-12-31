@@ -87,7 +87,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   } finally { await rm(dir, {recursive:true,force:true}); }
 });
 
-test('Full Access runs direct and nested MCP calls without permission prompts', {timeout:20_000}, async () => {
+test('Codemode runs MCP calls across sessions without permission prompts', {timeout:20_000}, async () => {
   const remote = await policyRemote();
   const h = await mcpHarness({mcpServers:{remote:{url:remote.url,exposure:'codemode'}}}, [
     () => call('codemode',{code:'text(await describeNamespace("remote")); text(await tools.mcp__remote__ping({}));'}),
@@ -105,12 +105,10 @@ test('Full Access runs direct and nested MCP calls without permission prompts', 
   } finally {await h.close();await remote.close();}
 });
 
-test('Full Access remains cancellable during an MCP call and closes the response stream', {timeout:20_000}, async () => {
+test('Cancelling an MCP call closes the response stream', {timeout:20_000}, async () => {
   const remote=await policyRemote();
   const h=await mcpHarness({mcpServers:{remote:{url:remote.url,exposure:'direct'}}},[()=>call('mcp__remote__slow')]);
   try {
-    const path=join(h.dir,'settings.json');
-    await writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),zepi:{fullAccess:true}}));
     const task=await h.newTask(),pending=h.prompt(task.sessionId);
     for(let i=0;i<200&&!remote.calls.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
     assert.deepEqual(remote.calls,['slow']);

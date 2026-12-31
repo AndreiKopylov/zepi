@@ -29,6 +29,8 @@ jobs:
         run: npm run check
       - name: ACP suite (bun, the production runtime)
         run: npm run test:acp
+      - name: Node-only ACP cases
+        run: npm run test:acp:node
       - name: Runtime suite
         run: npm run test:runtime
       - name: native.py prepare units

@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import type {AgentSession, ExtensionUIContext} from '@earendil-works/pi-coding-agent';
 import type {ZepiPiUI} from './pi-ui.ts';
@@ -25,11 +26,12 @@ export async function shareCommand(pi:AgentSession, ui:ZepiPiUI|undefined, agent
   await mkdir(directory,{recursive:true});
   const file=join(directory,`${pi.sessionId}-${randomUUID()}.html`);
   await pi.exportToHtml(file);
-  if(destination==='Export locally') return `Session exported for sharing: [Open HTML](file:///${encodeURI(file.split('\\').join('/'))}).`;
+  const href=pathToFileURL(file).href;
+  if(destination==='Export locally') return `Session exported for sharing: [Open HTML](<${href}>).`;
   if(process.env.PI_OFFLINE) throw new Error(`Sharing requires online mode. Local export: ${file}`);
   const host=destination==='Secret GitHub gist'?'github.com':new URL(getRadiusGatewayUrl()).host;
   const body=serializeSessionBranch(pi.sessionManager,(parentId,timestamp)=>createShareTrailingEntries(pi,parentId,timestamp));
-  ui.notify(`Review the conversation export before sharing: [Open HTML](<${file}>).`);
+  ui.notify(`Review the conversation export before sharing: [Open HTML](<${href}>).`);
   if(!await ui.confirm(`Share with ${host}?`, `${destination}. This uploads this conversation, including messages, file contents and tool output. ${destination==='Secret GitHub gist'?'Anyone with its link can read a secret gist.':'Members of your Radius organization can read it.'}\n\nReview: ${file}`)) return `Share cancelled. Local export: ${file}`;
   signal?.throwIfAborted();
   if(destination==='Secret GitHub gist') {
@@ -72,7 +74,7 @@ export async function bugCommand(pi:AgentSession,ui:ExtensionUIContext|undefined
   const file=join(directory,bugReportArchiveFileName(bundle.metadata.id));
   await writeBugReportArchive(bundle,file);
   const destination=await ui.select(`Report prepared: ${file}\nIncludes ${include.toLowerCase()}, environment and redacted provider/settings metadata.`,['Keep local ZIP','Upload to pi developers','Cancel']);
-  if(destination!=='Upload to pi developers') return `Report saved locally: [Open ZIP](<${file}>).`;
+  if(destination!=='Upload to pi developers') return `Report saved locally: [Open ZIP](<${pathToFileURL(file).href}>).`;
   if(process.env.PI_OFFLINE) throw new Error(`Upload requires online mode. Local report: ${file}`);
   const host=new URL(getRadiusGatewayUrl()).host;
   if(!await ui.confirm(`Upload report to ${host}?`,`This sends the prepared report to the pi developers (Earendil).\n\n${file}\n\nConversation data: ${include.toLowerCase()}.`)) return `Upload cancelled. Local report: ${file}`;

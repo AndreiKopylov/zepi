@@ -11,4 +11,3 @@ native/patches/*.patch whitespace=-blank-at-eol
 # (scripts/wordcraft-local-patches) keeps matching its LF targets everywhere.
 *.patch -text
 native/overlay/vendor/** -text
-packages/runtime/test/fixtures/vendor/** -text

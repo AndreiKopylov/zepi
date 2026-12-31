@@ -527,6 +527,10 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     let dynamic = c.attr("cm").is_some();
     let formula = c.child("f").and_then(|f| read_formula(cx, st, f, pos, dynamic));
     let value = if formula.is_none() && in_dynamic(st, pos) { Value::Empty } else { value };
+    cx.report.xlsx_has_formulas |= formula.is_some();
+    if !cx.report.xlsx_has_multiline_text && matches!(&value, Value::Text(text) if text.contains('\n')) {
+        cx.report.xlsx_has_multiline_text = true;
+    }
     sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style });
 }
 

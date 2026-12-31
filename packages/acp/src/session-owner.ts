@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import {RequestError} from '@agentclientprotocol/sdk';
@@ -17,7 +17,7 @@ const OWNERSHIP_ERROR = 'This task is already open in another Zepi window or pro
 const HEARTBEAT_MS = 20_000;
 const STALE_MS = 120_000;
 
-type OwnershipRecord = { pid: number; token: string; updatedAt?: number };
+type OwnershipRecord = { pid: number; token: string; updatedAt: number };
 
 async function windowsProcessExists(pid: number) {
   const root = process.env.SystemRoot;
@@ -35,7 +35,7 @@ async function writeOwnershipRecord(path: string, token: string, check: () => vo
   const temp = `${path}.${token}.tmp`;
   const updatedAt = Date.now();
   try {
-    await writeFile(temp, JSON.stringify({ pid: process.pid, token, updatedAt }), { mode: 0o600 });
+    await writeFile(temp, JSON.stringify({ pid: process.pid, token, updatedAt }), { mode: 0o600, flush: true });
     check();
     await replace(temp, path);
     return updatedAt;
@@ -68,18 +68,24 @@ export function sessionOwners(directory: string, {
         if (!compromised) await release();
       }
     }
-    async function owner(): Promise<OwnershipRecord | undefined> {
-      let current: OwnershipRecord;
-      try { current = JSON.parse(await read(path)); }
+    async function owner(): Promise<OwnershipRecord | null | undefined> {
+      let raw: string;
+      try { raw = await read(path); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-      if (!current || !Number.isSafeInteger(current.pid) || current.pid <= 0 || !current.token || typeof current.token !== 'string') {
-        throw new Error('Invalid task ownership record. The task was not opened.');
-      }
+      let current: OwnershipRecord;
+      try { current = JSON.parse(raw); }
+      catch (error) { if (error instanceof SyntaxError) return null; throw error; }
+      if (!current || !Number.isSafeInteger(current.pid) || current.pid <= 0 || !current.token || typeof current.token !== 'string'
+        || !Number.isSafeInteger(current.updatedAt) || current.updatedAt <= 0) return null;
       return current;
     }
     const claimedAt = await locked(async checkLock => {
       const previous = await owner();
-      if (previous && Date.now() - (previous.updatedAt ?? 0) < staleMs) {
+      // A damaged record may still belong to a live writer until its last heartbeat expires.
+      if (previous === null && Date.now() - (await stat(path)).mtimeMs < staleMs) {
+        throw new RequestError(-32602, 'The task ownership record is damaged. Wait two minutes and reopen the task.');
+      }
+      if (previous && Date.now() - previous.updatedAt < staleMs) {
         let alive = true;
         try { probePid(previous.pid); }
         catch (error) {

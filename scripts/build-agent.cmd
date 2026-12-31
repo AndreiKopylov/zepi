@@ -35,6 +35,11 @@ copy /Y "node_modules\@earendil-works\pi-tui\native\win32\prebuilds\win32-x64\wi
 rem pi assets in subfolders next to the exe (PI_PACKAGE_DIR / photon fallback).
 mkdir "%OUT%\pi" 2>nul
 copy /Y "node_modules\@earendil-works\pi-coding-agent\package.json" "%OUT%\pi\package.json" >nul || exit /b 1
+copy /Y "%PI%\CHANGELOG.md" "%OUT%\pi\CHANGELOG.md" >nul || exit /b 1
+mkdir "%OUT%\pi\export-html\vendor" 2>nul
+for %%F in (template.html template.css template.js vendor\marked.min.js vendor\marked-cjk-friendly.min.js vendor\highlight.min.js) do (
+    copy /Y "%PI%\dist\core\export-html\%%F" "%OUT%\pi\export-html\%%F" >nul || exit /b 1
+)
 mkdir "%OUT%\photon" 2>nul
 copy /Y "node_modules\@earendil-works\pi-coding-agent\node_modules\@silvia-odwyer\photon-node\photon_rs_bg.wasm" "%OUT%\photon\photon_rs_bg.wasm" >nul || exit /b 1
 exit /b 0

@@ -76,10 +76,10 @@ scripts\build-installer.ps1        :: builds release binaries and packages match
 - TS tests: `npm run test:acp` (clean env: unset OPENCODE_API_KEY), types: `npm run check`.
 - Vendor tests: `cargo test` inside `native/overlay/vendor/gridcraft` (own workspace, fast).
 - zepi_ui has `#[cfg(test)]` units; first run builds the Zed dev chain (~40 min), run on demand.
-- After medium or large changes, offer to run `npm run smoke -- --root <bundle>` (`--full` for
-  preview/shell or `packages/acp/helpers`). Propose only; never before a build or without a go-ahead.
+- After medium or large changes, offer to run `npm run smoke -- --root <bundle>` (`--full` adds
+  settings, extensions, ownership, codemode, errors, MCP and editor files). Only after a build and approval.
   The smoke needs a **dev bundle**: `deploy-bundle.ps1` mirrors `packages/{acp,runtime}/node_modules`
-  via `sync-acp-modules.ps1` and copies the full `packages/acp/adapter`; the suites run with `bun test`
+  via `sync-acp-modules.ps1` and copies both test trees and `packages/acp/adapter`; suites run with `bun test`
   like `test:acp` (node/tsx trips on one fixture subtest). The smoke fails fast (exit 2) on an
   installer-style root: the shipped product carries no packages node_modules and runs
   settings/extensions as `agent.exe` subcommands, so only a dev deploy is smoke-checkable.

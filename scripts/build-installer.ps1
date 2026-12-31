@@ -92,7 +92,7 @@ function New-Staging {
     foreach ($item in $nativeFiles) { Copy-Tree (Join-Path $Repo "native\$item") (Join-Path $staging "native\$item") }
     New-Item -ItemType Directory (Join-Path $staging 'native') -Force | Out-Null
     Copy-Item (Join-Path $Repo 'native\*.json') (Join-Path $staging 'native') -Force
-    foreach ($asset in @('pi\package.json', 'photon\photon_rs_bg.wasm', 'native\win32\prebuilds\win32-x64\win32-platform.node')) {
+    foreach ($asset in @('pi\package.json', 'pi\CHANGELOG.md', 'pi\export-html', 'photon\photon_rs_bg.wasm', 'native\win32\prebuilds\win32-x64\win32-platform.node')) {
         Copy-Tree (Join-Path $build $asset) (Join-Path $staging $asset)
     }
     # pi logo shown for the bundled agent (read from disk by the UI)

@@ -3,6 +3,8 @@ import {ModelRuntime, SettingsManager, readStoredCredential, FileSettingsStorage
 import { readFile, readdir, writeFile, mkdir, chmod, rename, mkdtemp, rm, access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import lockfile from "proper-lockfile";
+import { isDeepStrictEqual } from "node:util";
 import { installBrowse, repairBrowse, updateBrowse, checkBrowseUpdate, browseStatus, pairBrowse, setBrowseSettings, writeBrowseMcp, removeBrowseMcp, ensureBrowseMcp, restartBrowseRelay } from "../browser/browse.mjs";
 import { defaultBrowseDirectory } from "../browser/config.mjs";
 import {httpProxyStatus, mergeHttpProxy, PiHttpSettingsError} from './http-settings.mjs';
@@ -42,6 +44,11 @@ function providerId(value) {
   return id;
 }
 
+function sameOrigin(baseUrl, target) {
+  try { return new URL(baseUrl).origin === new URL(target).origin; }
+  catch { return false; }
+}
+
 export function createPiSettings(directory = piDirectory(root), sourceDirectory = join(homedir(), ".pi/agent")) {
   const authPath = join(directory, "auth.json");
   const modelsPath = join(directory, "models.json");
@@ -52,7 +59,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
     if (config.getError()) throw new PiConfigError("models.json did not pass pi validation. Check the provider, model, and API fields.");
     return config;
   };
-  const writeModels = async (providers, validateOnly = false) => {
+  const checkProviders = async providers => {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const temporary = await mkdtemp(join(directory, ".models-validation-"));
     try {
@@ -61,7 +68,6 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       await validateModels(path);
       const check = await ModelRuntime.create({ authPath, modelsPath: path, refreshOnCreate: false, allowModelNetwork: false });
       if (check.getError()) throw new PiConfigError("Invalid custom model API, URL, or parameters. Configuration was not changed.");
-      if (!validateOnly) await atomicJson(modelsPath, { providers });
       return check;
     } finally { await rm(temporary, { recursive: true, force: true }); }
   };
@@ -92,8 +98,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
     const modelRuntime = await runtime();
     if (modelRuntime.getError()) throw new PiConfigError("Invalid pi model configuration. Fix models.json and try again.");
     const modelCatalogNotice = refreshModels ? await refreshModelCatalogs(modelRuntime, true) : '';
-    // Open agents watch models.json; rewriting it identically tells them to reload.
-    if (refreshModels) await atomicJson(modelsPath, await readJson(modelsPath, {providers: {}}));
+    if (refreshModels) await atomicJson(join(directory, ".zepi-catalog-refresh"), Date.now());
     const credentials = await new ReadOnlyAuthStorage(authPath).list();
     const patterns = manager.getEnabledModels() ?? [];
     const enabledRefs = patterns.length ? new Set(resolveModelScopeFromModels(patterns, modelRuntime.getModels()).scopedModels
@@ -150,10 +155,33 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
   async function execute(request) {
     const operation = request?.operation ?? "status";
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    const currentStatus = ["status", "check-update", "import"].includes(operation) ? null : await status();
-    if (operation === "theme-status") return currentStatus;
+    if (!["custom-connection", "import-connection", "remove-connection", "custom-model", "import",
+      "key", "remove-key", "defaults", "enabled-models"].includes(operation)) return run(request, operation);
+    const release = await lockfile.lock(modelsPath, {
+      realpath: false, retries: {retries: 40, minTimeout: 100, maxTimeout: 250},
+    }).catch(error => {
+      if (error.code === "ELOCKED") throw new PiConfigError("Another window is updating connections. Try again.");
+      throw error;
+    });
+    try { return await run(request, operation); }
+    finally { await release(); }
+  }
+
+  async function run(request, operation) {
+    if (operation === "theme-status") return status();
+    let authRuntime;
+    const guardOrigin = async (id, current, baseUrl) => {
+      if (sameOrigin(current?.baseUrl, baseUrl)) return;
+      authRuntime ??= await runtime();
+      const auth = authRuntime.getProviderAuthStatus(id);
+      if (auth.configured || auth.source === "stored" || current?.apiKey || current?.headers
+        || current?.models?.some(model => model.headers)) {
+        throw new PiConfigError("Use a new provider ID for a different server. Saved credentials cannot be transferred.");
+      }
+    };
     if (['subagent-policy','subagent-save','subagent-remove'].includes(operation)) {
-      try { await updateAgentSettings(directory, request, currentStatus.providers); }
+      const {providers} = await status();
+      try { await updateAgentSettings(directory, request, providers); }
       catch (error) {
         throw new PiConfigError(error instanceof RoleError ? error.message : 'Unable to save subagent settings. Check the configuration and permissions.');
       }
@@ -164,7 +192,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       });
       await chmod(join(directory, 'settings.json'), 0o600);
     } else if (operation === "theme") {
-      if (!currentStatus.themes.includes(request.theme)) throw new PiConfigError("Theme not found. Refresh the theme list.");
+      if (!(await themeNames()).includes(request.theme)) throw new PiConfigError("Theme not found. Refresh the theme list.");
       for (const name of request.theme.split("/")) {
         const theme = await readJson(join(directory, "themes", name + ".json"));
         if (!theme.colors || typeof theme.colors !== "object" || Array.isArray(theme.colors)) {
@@ -303,8 +331,9 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
         const endpoint = connectionEndpoint(request.baseUrl, request.api);
         const config = await validateModels(modelsPath);
         const current = config.providers.get(provider);
-        const modelRuntime = await runtime();
         const key = request.key?.trim() ? resolveDraftKey(request.key) : undefined;
+        if (!sameOrigin(current?.baseUrl, endpoint)) return await fetchConnectionModels(endpoint, request.api, key);
+        const modelRuntime = await runtime();
         let auth;
         try { auth = modelRuntime.getProvider(provider) ? await modelRuntime.getAuth(provider, key ? {apiKey:key} : undefined) : undefined; }
         catch { throw new PiConfigError("Unable to resolve connection credentials."); }
@@ -323,16 +352,18 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const providers = Object.fromEntries(config.providers);
       const current = providers[provider];
       if ((request.expectedRevision ?? null) !== (current ? connectionRevision(current) : null)) throw new PiConfigError("Connection changed while this page was open. Reload before saving.");
+      await guardOrigin(provider, current, request.baseUrl);
       const existing = current?.models ?? [];
       const previous = new Map(existing.filter(isChatModel).map(model => [model.id, model]));
       const specs = request.specs && typeof request.specs === 'object' && !Array.isArray(request.specs) ? request.specs : {};
       providers[provider] = {...current, baseUrl:request.baseUrl.trim(), api:request.api,
         models:[...ids.map(id => previous.get(id) ?? specEntry(id, specs[id]?.name, specs[id])),
           ...existing.filter(model => !isChatModel(model))]};
-      const checked = await writeModels(providers, true);
+      const checked = await checkProviders(providers);
       const manager = settings();
+      if (manager.drainErrors().length) throw new PiConfigError("Unable to read pi settings. Configuration was not changed.");
       if (manager.getDefaultProvider() === provider && manager.getDefaultModel() && !checked.getModel(manager.getDefaultProvider(), manager.getDefaultModel())) throw new PiConfigError("This would remove the global default model. Choose another default before saving.");
-      await writeModels(providers);
+      await atomicJson(modelsPath, {providers});
       if (key) {
         try {
           await AuthStorage.create(authPath).modify(provider, async current => ({type:'api_key', key,
@@ -346,7 +377,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       let patterns;
       if (request.all !== true) {
         if (!Array.isArray(request.enabled) || request.enabled.length > 2000) throw new PiConfigError("Choose the models to enable.");
-        const visible = new Set(currentStatus.providers.flatMap(p => p.models.map(m => `${p.id}/${m.id}`)));
+        const visible = new Set((await status()).providers.flatMap(p => p.models.map(m => `${p.id}/${m.id}`)));
         const refs = [...new Set(request.enabled.map(ref => typeof ref === "string" ? ref.trim() : "").filter(Boolean))];
         if (refs.some(ref => !visible.has(ref))) throw new PiConfigError("The model list changed. Reload the page and try again.");
         patterns = refs;
@@ -376,34 +407,43 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       for (const name of names) providerId(name);
       const config = await validateModels(modelsPath);
       const providers = Object.fromEntries(config.providers);
-      for (const name of names) providers[name] = incoming[name];
-      const checked = await writeModels(providers, true);
+      for (const name of names) {
+        await guardOrigin(name, config.providers.get(name), incoming[name]?.baseUrl);
+        providers[name] = incoming[name];
+      }
+      const checked = await checkProviders(providers);
       const manager = settings();
+      if (manager.drainErrors().length) throw new PiConfigError("Unable to read pi settings. Nothing was imported.");
       const defaultProvider = manager.getDefaultProvider();
       const defaultModel = manager.getDefaultModel();
       if (defaultProvider && defaultModel && providers[defaultProvider]
         && !checked.getModel(defaultProvider, defaultModel)) {
         throw new PiConfigError("This import would remove the global default model. Choose another default before importing.");
       }
-      await writeModels(providers);
+      await atomicJson(modelsPath, {providers});
     } else if (operation === "remove-connection") {
       const provider = providerId(request.provider);
       const config = await validateModels(modelsPath);
       const providers = Object.fromEntries(config.providers);
       const current = providers[provider];
       if ((request.expectedRevision ?? null) !== (current ? connectionRevision(current) : null)) throw new PiConfigError("Connection changed while this page was open. Reload before saving.");
-      if (settings().getDefaultProvider() === provider) throw new PiConfigError("This connection provides the global default model. Choose another default before removing it.");
-      delete providers[provider];
-      await writeModels(providers);
-      await AuthStorage.create(authPath).delete(provider).catch(() => {});
-      // The enabled-models allowlist would otherwise keep dead references to this provider.
       const manager = settings();
+      if (manager.drainErrors().length) throw new PiConfigError("Unable to read pi settings. Configuration was not changed.");
+      if (!current) throw new PiConfigError("Connection not found. Reload before removing it.");
+      if (manager.getDefaultProvider() === provider) throw new PiConfigError("This connection provides the global default model. Choose another default before removing it.");
+      delete providers[provider];
+      await checkProviders(providers);
+      try { await AuthStorage.create(authPath).delete(provider); }
+      catch { throw new PiConfigError("Could not remove the stored credential. The connection was kept. Check auth.json permissions and retry."); }
+      try { await atomicJson(modelsPath, {providers}); }
+      catch { throw new PiConfigError("The stored credential was removed, but saving models.json failed. Reload and retry."); }
       const patterns = manager.getEnabledModels();
       if (Array.isArray(patterns)) {
         const kept = patterns.filter(pattern => !pattern.startsWith(`${provider}/`) && pattern !== provider);
         if (kept.length !== patterns.length) {
           manager.setEnabledModels(kept.length ? kept : undefined);
           await manager.flush();
+          if (manager.drainErrors().length) throw new PiConfigError("Connection removed, but the model shortlist could not be saved.");
         }
       }
     } else if (operation === "custom-model") {
@@ -417,12 +457,14 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const config = await validateModels(modelsPath);
       const providers = Object.fromEntries(config.providers);
       const current = providers[provider] ?? {};
+      await guardOrigin(provider, current, baseUrl);
       const models = [...(current.models ?? [])];
       const index = models.findIndex(model => isChatModel(model) && model.id === id);
       const model = { ...(index >= 0 ? models[index] : {}), id, name: request.name?.trim() || id };
       if (index >= 0) models[index] = model; else models.push(model);
       providers[provider] = { ...current, baseUrl, api, models };
-      await writeModels(providers);
+      await checkProviders(providers);
+      await atomicJson(modelsPath, {providers});
     } else if (operation === "import") {
       if (resolve(sourceDirectory) === resolve(directory)) throw new PiConfigError("The source is already the Zepi pi configuration directory.");
       if (!(await Promise.all(["models.json", "auth.json", "settings.json"].map(name => access(join(sourceDirectory, name)).then(() => true, () => false)))).some(Boolean)) {
@@ -436,9 +478,21 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       const credentials = await sourceAuth.list();
       await new ReadOnlyAuthStorage(authPath).list();
       const destination = await validateModels(modelsPath);
+      const importedCredentials = [];
+      for (const {providerId: id} of credentials) {
+        const credential = readStoredCredential(id, join(sourceDirectory, "auth.json"));
+        if (!credential) throw new PiConfigError("Could not read the source credential. Nothing was imported.");
+        const existing = readStoredCredential(id, authPath);
+        if (isDeepStrictEqual(existing, credential)) continue;
+        if (!sourceConfig.providers.get(id)?.baseUrl && (destination.providers.get(id)?.baseUrl || existing)) {
+          throw new PiConfigError("Cannot verify the server for an imported credential. Resolve the conflicting connection before importing.");
+        }
+        importedCredentials.push([id, credential]);
+      }
       const mergedProviders = Object.fromEntries(destination.providers);
       for (const [id, config] of sourceConfig.providers) {
         const current = mergedProviders[id] ?? {};
+        if (config.baseUrl) await guardOrigin(id, current, config.baseUrl);
         const modelKey = model => `${model.type ?? "chat"}:${model.id}`;
         const models = new Map((current.models ?? []).map(model => [modelKey(model), model]));
         for (const model of config.models ?? []) {
@@ -449,7 +503,7 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
       }
       // Validate all input files and the resulting defaults before changing any
       // destination file. The source credential store is strictly read-only.
-      const checked = await writeModels(mergedProviders, true);
+      const checked = await checkProviders(mergedProviders);
       const provider = sourceSettings.getDefaultProvider();
       const modelId = sourceSettings.getDefaultModel();
       const thinking = sourceSettings.getDefaultThinkingLevel();
@@ -458,11 +512,10 @@ export function createPiSettings(directory = piDirectory(root), sourceDirectory 
         if (!model) throw new PiConfigError("The local pi default model is missing from the merged catalog. Nothing was imported.");
         if (thinking && !getSupportedThinkingLevels(model).includes(thinking)) throw new PiConfigError("The local default model does not support its thinking level. Nothing was imported.");
       }
-      const importedCredentials = credentials.map(entry => [entry.providerId, readStoredCredential(entry.providerId, join(sourceDirectory, "auth.json"))]);
-      await writeModels(mergedProviders);
+      await atomicJson(modelsPath, {providers:mergedProviders});
       const target = AuthStorage.create(authPath);
       for (const [id, credential] of importedCredentials) {
-        if (credential) await target.modify(id, async () => credential);
+        await target.modify(id, async () => credential);
       }
       if (provider && modelId) manager.setDefaultModelAndProvider(provider, modelId);
       if (thinking) manager.setDefaultThinkingLevel(thinking);

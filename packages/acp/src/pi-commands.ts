@@ -95,7 +95,7 @@ function commandCatalogue(pi: AgentSession, nativeUi = false): AvailableCommand[
   });
 }
 
-export function installPiCommands(pi: AgentSession, client: AgentContext, supportsForms: boolean, agentDir: string, nativeUi = false, refreshModelScope?: () => Promise<void>) {
+export function installPiCommands(pi: AgentSession, client: AgentContext, supportsForms: boolean, agentDir: string, nativeUi: boolean, refreshModelScope: (force?: boolean) => Promise<void>) {
   const catalogue = () => commandCatalogue(pi, nativeUi);
   const supported = [...piCommands, ...(nativeUi ? nativeCommands : [])];
   let activeContext: CommandContext | undefined;
@@ -326,19 +326,15 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
           case "reload": {
             if (argument) throw new Error("Usage: /reload (no arguments).");
             await pi.reload();
-            // models.json is read once when the runtime is created; pick up settings edits too.
-            await pi.modelRuntime.refresh({ allowNetwork: false });
-            await refreshModelScope?.();
+            await refreshModelScope(true);
             const errors = pi.resourceLoader.getExtensions().errors;
             context.enqueue({sessionUpdate: "available_commands_update", availableCommands: catalogue()});
-            context.enqueue({sessionUpdate: "config_option_update", configOptions: context.configOptions()});
             if (errors.length) throw new Error(`Reload completed with extension errors:\n${errors.map(error => error.error).join("\n")}`);
             output = "Reloaded global pi extensions, skills, templates and settings.";
             break;
           }
           case "scoped-models": {
-            const models = await pi.modelRuntime.getAvailable();
-            const input = argument || await ui?.input("Global model shortlist", `Comma-separated provider/model patterns, or all. Current: ${pi.settingsManager.getEnabledModels()?.join(", ") || "all"}. Available: ${models.map(model => `${model.provider}/${model.id}`).join(", ")}`);
+            const input = argument || await ui?.input("Global model shortlist", `Comma-separated provider/model patterns, or all. Current: ${pi.settingsManager.getEnabledModels()?.join(", ") || "all"}. Available: ${(await pi.modelRuntime.getAvailable()).map(model => `${model.provider}/${model.id}`).join(", ")}`);
             if (!input) {
               output = `Global model shortlist: ${pi.settingsManager.getEnabledModels()?.join(", ") || "all"}.\n\nUse /scoped-models <comma-separated patterns> or /scoped-models all.`;
               break;
@@ -351,10 +347,7 @@ export function installPiCommands(pi: AgentSession, client: AgentContext, suppor
             await pi.settingsManager.flush();
             const errors = pi.settingsManager.drainErrors();
             if (errors.length) throw new Error("Could not save the global model shortlist.");
-            pi.setScopedModels(resolved.scopedModels);
-            await refreshModelScope?.();
-            await context.publishAvailableModels(models);
-            context.enqueue({sessionUpdate: "config_option_update", configOptions: context.configOptions()});
+            await refreshModelScope();
             output = `Global model shortlist: ${patterns.length ? patterns.join(", ") : "all"}.`;
             break;
           }

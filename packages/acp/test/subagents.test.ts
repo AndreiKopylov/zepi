@@ -5,12 +5,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { client, methods, type ClientConnection, type SessionNotification } from "@agentclientprotocol/sdk";
 import { startZepiAgent } from "../src/server.ts";
-import { delegationPrompt, SUBAGENT_RUN } from "../src/subagents.ts";
+import { delegationPrompt, restoreRelations, SUBAGENT_RECORD, SUBAGENT_RUN } from "../src/subagents.ts";
 import { call, declaredTools, fixtureModel, lastToolText, type FixtureStep } from "./fixture-model.ts";
 import { createExtensionCenter } from "../../runtime/src/pi/extensions.mjs";
 import {policyRemote} from './fixture-mcp-policy.ts';
 
 type Run = {childSessionId: string; parentSessionId: string; task: string; toolCallId: string};
+
+test("journal offsets restore the latest child without caching role contents", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "zepi-offsets-"));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const file = join(dir, "agent.jsonl");
+  const cache = join(dir, ".zepi-relations-v1.json");
+  const entry = (attempt: number) => JSON.stringify({type:"custom", customType:SUBAGENT_RECORD,
+    data:{kind:"child", childSessionId:"child", attempt, role:{systemPrompt:"private fixture"}}});
+  await writeFile(file, '{"message":"🚀"}\n');
+  assert.equal((await restoreRelations(dir)).size, 0);
+  await writeFile(file, ['{"message":"🚀"}', entry(1), entry(2), '{"zepi.subagent.v1":'].join("\n"));
+  for (let i=0; i<2; i++) assert.equal((await restoreRelations(dir)).get("child")?.attempt, 2);
+  assert.ok(!(await readFile(cache, "utf8")).includes("private fixture"));
+  await writeFile(cache, "{");
+  assert.equal((await restoreRelations(dir)).get("child")?.attempt, 2);
+  await rm(file);
+  assert.equal((await restoreRelations(dir)).size, 0);
+});
 async function harness(steps: FixtureStep[], runHooks: {prepare?: (cwd: string) => Promise<void>; beforeLoad?: () => Promise<void>; settled?: () => void} = {}) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "zepi-subagents-")));
   await writeFile(join(cwd, "settings.json"), JSON.stringify({defaultProvider: "zepi-fixture", defaultModel: "scripted", compaction: {enabled: false}}));
@@ -111,16 +129,16 @@ test('child roles select native tools independently of empty parent defaults', {
   finally {await h.dispose();}
 });
 
-test('Full Access reaches parent and child tools while preserving read-only role restrictions', {timeout:30_000}, async () => {
+test('Read-only subagent roles reject writes and read native buffers', {timeout:30_000}, async () => {
   const h=await harness([
     ()=>call('subagent',{agent:'scout',task:'Inspect source.ts.'}),
     context=>{assert.ok(!declaredTools(context).includes('write'));return call('write',{path:'source.ts',content:'forbidden'});},
     context=>{const last=context.messages.findLast(message=>message.role==='toolResult');assert.ok(last?.role==='toolResult'&&last.isError);return call('read',{path:'source.ts'});},
     context=>{assert.match(lastToolText(context,'read'),/current unsaved buffer/);return 'Read verified.';},
     context=>{assert.match(lastToolText(context,'subagent'),/Read verified/);return 'Delegation verified.';},
-  ],{prepare:async cwd=>{const path=join(cwd,'settings.json');await writeFile(path,JSON.stringify({...JSON.parse(await readFile(path,'utf8')),zepi:{fullAccess:true}}));}});
+  ]);
   try {
-    assert.equal((await h.prompt('Inspect with Full Access.')).stopReason,'end_turn');
+    assert.equal((await h.prompt('Inspect source.ts.')).stopReason,'end_turn');
     assert.deepEqual(h.permissions,[]);assert.equal(h.writes(),0);assert.equal(h.readSessions.length,1);assert.equal(h.requests(),5);
     assert.equal(await readFile(join(h.cwd,'source.ts'),'utf8'),'disk content');
   } finally {await h.dispose();}
