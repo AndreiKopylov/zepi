@@ -339,7 +339,6 @@ fn paste_cells(
     styles: &mut StyleTable,
     clip: &gpui::ClipboardItem,
     selection: RangeRef,
-    active: CellRef,
 ) -> (Vec<CellChange>, RangeRef, u64) {
     let text = clip.text().unwrap_or_default();
     let typed = clipboard_cells(clip, text.len());
@@ -354,7 +353,7 @@ fn paste_cells(
     }
     let input_cols = |row: usize| typed.as_ref().map_or_else(|| plain[row].len(), |(_, cols, ..)| *cols);
     let fill = input_rows == 1 && input_cols(0) == 1 && !selection.is_single();
-    let start = if fill { selection.start } else { active };
+    let start = selection.start;
     let rows = if fill { selection.height() as usize } else { input_rows };
     let room_rows = MAX_ROWS.saturating_sub(start.row) as usize;
     let room_cols = MAX_COLS.saturating_sub(start.col) as usize;
@@ -1086,11 +1085,10 @@ impl SheetView {
             self.pending_cut = None;
             cx.notify();
         }
-        let active = CellRef::new(self.sel_row, self.sel_col);
         let pasted = self.item.update(cx, |item, cx| {
             let wb = item.wb.as_mut()?;
             let sheet = wb.sheets.get_mut(self.sheet).map(Arc::make_mut)?;
-            let pasted = paste_cells(sheet, &mut wb.styles, &clip, selection, active);
+            let pasted = paste_cells(sheet, &mut wb.styles, &clip, selection);
             if !pasted.0.is_empty() {
                 item.content_changed(self.sheet, pasted.0.iter().map(|c| c.0));
                 cx.notify();
@@ -2290,7 +2288,7 @@ mod tests {
         let mut target = Sheet::new("Target");
         let at = CellRef::new(0, 0);
         target.set_style(at, target_style);
-        let (_, _, skipped) = paste_cells(&mut target, &mut styles, &clip, RangeRef::cell(at), at);
+        let (_, _, skipped) = paste_cells(&mut target, &mut styles, &clip, RangeRef::cell(at));
         assert_eq!(skipped, 0);
         let pasted = target.cell(at).unwrap();
         assert_eq!(pasted.value, Value::Number(480123.0));
@@ -2313,7 +2311,7 @@ mod tests {
         let clip = sheet_clipboard_item(values.join("\t"), &source, &styles, RangeRef::new(start, end), true).unwrap();
         let mut target = Sheet::new("Target");
         let at = CellRef::new(0, 0);
-        let (changes, range, skipped) = paste_cells(&mut target, &mut styles, &clip, RangeRef::cell(at), at);
+        let (changes, range, skipped) = paste_cells(&mut target, &mut styles, &clip, RangeRef::cell(at));
         assert_eq!(changes.len(), values.len());
         assert_eq!(range, RangeRef::new(at, CellRef::new(0, 3)));
         assert_eq!(skipped, 0);
@@ -2333,11 +2331,31 @@ mod tests {
         let clip = sheet_clipboard_item("=B2-C2".into(), &sheet, &styles, RangeRef::cell(source), true).unwrap();
         let start = CellRef::new(2, 3);
         let end = CellRef::new(4, 3);
-        let (changes, _, skipped) = paste_cells(&mut sheet, &mut styles, &clip, RangeRef::new(start, end), end);
+        let (changes, _, skipped) = paste_cells(&mut sheet, &mut styles, &clip, RangeRef::new(start, end));
         assert_eq!(skipped, 0);
         assert_eq!(changes.len(), 3);
         for (row, expected) in [(2, "=B3-C3"), (3, "=B4-C4"), (4, "=B5-C5")] {
             assert_eq!(sheet.cell(CellRef::new(row, 3)).unwrap().bar_text(), expected);
+        }
+    }
+
+    #[test]
+    fn pasted_block_uses_the_normalized_selection_start() {
+        let a1 = CellRef::new(0, 0);
+        let b2 = CellRef::new(1, 1);
+        let c3 = CellRef::new(2, 2);
+        let clip = gpui::ClipboardItem::new_string("1\t2\n3\t4".into());
+        for selection in [RangeRef::new(a1, b2), RangeRef::new(b2, a1)] {
+            let mut sheet = Sheet::new("Target");
+            let mut styles = StyleTable::default();
+            sheet.set_value(c3, Value::Number(99.0));
+            let (changes, range, skipped) = paste_cells(&mut sheet, &mut styles, &clip, selection);
+            assert_eq!(skipped, 0);
+            assert_eq!(changes.len(), 4);
+            assert_eq!(range, RangeRef::new(a1, b2));
+            assert_eq!(sheet.value(a1), Value::Number(1.0));
+            assert_eq!(sheet.value(b2), Value::Number(4.0));
+            assert_eq!(sheet.value(c3), Value::Number(99.0));
         }
     }
 
@@ -2356,15 +2374,15 @@ mod tests {
         let cut = sheet_clipboard_item(format!("{first}\t{second}"), &sheet, &styles, selection, false).unwrap();
         let dest = CellRef::new(4, 3);
         let next = CellRef::new(4, 4);
-        paste_cells(&mut sheet, &mut styles, &copied, RangeRef::cell(dest), dest);
+        paste_cells(&mut sheet, &mut styles, &copied, RangeRef::cell(dest));
         assert_eq!(sheet.cell(dest).unwrap().bar_text(), "=B3+$B3+D$2+$D$3");
         assert_eq!(sheet.cell(next).unwrap().bar_text(), "=SUM(B3:B4)");
-        paste_cells(&mut sheet, &mut styles, &cut, RangeRef::cell(dest), dest);
+        paste_cells(&mut sheet, &mut styles, &cut, RangeRef::cell(dest));
         assert_eq!(sheet.cell(dest).unwrap().bar_text(), first);
         assert_eq!(sheet.cell(next).unwrap().bar_text(), second);
 
         let edge = CellRef::new(0, 0);
-        paste_cells(&mut sheet, &mut styles, &copied, RangeRef::cell(edge), edge);
+        paste_cells(&mut sheet, &mut styles, &copied, RangeRef::cell(edge));
         assert_eq!(sheet.cell(CellRef::new(0, 1)).unwrap().bar_text(), "=SUM(#REF!)");
     }
 
@@ -2375,7 +2393,7 @@ mod tests {
         let at = CellRef::new(0, 0);
         sheet.set_value(CellRef::new(2, 0), Value::Number(3.0));
         let clip = gpui::ClipboardItem::new_string("001\t2\r\n3\t4\r\n5\t6\r\n7\t8\r\n9\t10\r\n".into());
-        let (changes, range, skipped) = paste_cells(&mut sheet, &mut styles, &clip, RangeRef::cell(at), at);
+        let (changes, range, skipped) = paste_cells(&mut sheet, &mut styles, &clip, RangeRef::cell(at));
         assert_eq!(skipped, 0);
         assert_eq!(changes.len(), 10);
         assert_eq!(range.end, CellRef::new(4, 1));
@@ -2383,7 +2401,7 @@ mod tests {
         assert_eq!(sheet.cell(range.end).unwrap().value, Value::Number(10.0));
 
         let edge = CellRef::new(MAX_ROWS - 1, MAX_COLS - 1);
-        let (changes, range, skipped) = paste_cells(&mut sheet, &mut styles, &clip, RangeRef::cell(edge), edge);
+        let (changes, range, skipped) = paste_cells(&mut sheet, &mut styles, &clip, RangeRef::cell(edge));
         assert_eq!(range, RangeRef::cell(edge));
         assert_eq!(changes.len(), 1);
         assert_eq!(skipped, 9);
@@ -2433,7 +2451,7 @@ mod tests {
 
         let clip = gpui::ClipboardItem::new_string("7\t=A1*3".into());
         let (changes, _, skipped) = paste_cells(
-            Arc::make_mut(&mut wb.sheets[0]), &mut wb.styles, &clip, RangeRef::cell(input), input,
+            Arc::make_mut(&mut wb.sheets[0]), &mut wb.styles, &clip, RangeRef::cell(input),
         );
         assert_eq!(skipped, 0);
         recalculate_cells(&mut calc, &mut wb, 0, changes.iter().map(|c| c.0));

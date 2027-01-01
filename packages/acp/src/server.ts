@@ -272,9 +272,12 @@ export async function startZepiAgent(agentDir: string, sessionDir: string, strea
     const servers = [...bundled, ...configured.filter(server => !bundled.some(s => s.name === server.name))];
     return {...context, params: {...context.params, mcpServers: servers}};
   };
-  const create = server.agent.newSession.bind(server.agent), load = server.agent.loadSession.bind(server.agent);
+  const create = server.agent.newSession.bind(server.agent), load = server.agent.loadSession.bind(server.agent),
+    resume = server.agent.resumeSession.bind(server.agent), fork = server.agent.forkSession.bind(server.agent);
   server.agent.newSession = async context => create(await withMcp(context));
   server.agent.loadSession = async context => load(await withMcp(context));
+  server.agent.resumeSession = async context => resume(await withMcp(context));
+  server.agent.forkSession = async context => fork(await withMcp(context));
   connectClient(server.connection.client);
   const {refresh: refreshCatalogScope, close: closeWatcher} = watchModelsFile(
     ["models.json", "settings.json", "auth.json", ".zepi-catalog-refresh"].map(file => join(agentDir, file)),

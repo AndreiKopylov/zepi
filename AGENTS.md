@@ -110,6 +110,9 @@ edit takes ~3-4 min. See `<target>\cargo-timings\cargo-timing.html` for per-buil
   disk runs low: it deletes deps, build and incremental artifacts older than a week plus old
   cargo-timings; the next build recreates anything still needed (Nov 2026: ~35 GB by hand, then
   ~24 GB by the script).
+- Unlike upstream Zed, Zepi intentionally removed Keep/Reject for agent edits. Any remaining
+  Keep/Reject or Undo Reject code, UI, keybindings, and tests are legacy, not supported functionality.
+  Do not restore or re-enable them during bug fixes or Zed updates.
 - `default-windows.json` is JSONC with comments; `json.load` is not a validity check.
 - For a new office hotkey, update the overlay keymap and the seed in `zepi_runtime::prepare_settings`.
   The seed only creates `config/keymap.json` if missing. Never edit an existing user profile or

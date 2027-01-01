@@ -9,6 +9,8 @@ import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { realSleep, type PiAcpDeps } from "../adapter/src/deps.js";
 import { ChildProcessRegistrySlot, createTrackedBashOperations } from "../adapter/src/child-process-registry.js";
 import { fixtureModel, call, lastToolText } from "./fixture-model.ts";
+import { mcpHarness } from "./fixture-mcp-policy.ts";
+import { oauthFixture } from "./fixture-mcp.ts";
 import { createExtensionCenter } from "../../runtime/src/pi/extensions.mjs";
 
 test("tracked Windows Bash executes multiline commands with the configured environment", {skip: process.platform !== "win32"}, async t => {
@@ -60,6 +62,46 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     await connection.agent.request(methods.agent.session.prompt,{sessionId:b.sessionId,prompt:[{type:"text",text:"Inspect tools"}]});
     assert.match(output.join(""),/MCP verified/);assert.match(output.join(""),/MCP disabled/);assert.equal(fixture.requests(),3);
   } finally {await server.agent.dispose();connection.close();server.connection.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test("resume and fork do not wait for deferred MCP connections", {timeout: 20_000}, async () => {
+  const h = await mcpHarness({mcpServers:{}}, [() => "Resumed.", () => "Forked."]);
+  const resumeMcp = await oauthFixture({holdPath:"/mcp"});
+  const forkMcp = await oauthFixture({holdPath:"/mcp"});
+  try {
+    const cwd = join(h.dir, "work");
+    const resumed = await h.newTask();
+    await h.prompt(resumed.sessionId, "Persist the resumed session.");
+    await h.connection.agent.request(methods.agent.session.close, {sessionId:resumed.sessionId});
+    const source = await h.newTask();
+    await h.prompt(source.sessionId, "Persist the forked session.");
+    await h.connection.agent.request(methods.agent.session.close, {sessionId:source.sessionId});
+
+    await writeFile(join(h.dir, "mcp.json"), JSON.stringify({mcpServers:{slow:{url:resumeMcp.url,exposure:"codemode",timeout:30}}}));
+    let resumeClosed = false;
+    void resumeMcp.heldClosed.then(() => { resumeClosed = true; });
+    await h.connection.agent.request(methods.agent.session.resume, {sessionId:resumed.sessionId, cwd, mcpServers:[]});
+    await resumeMcp.heldRequest;
+    assert.equal(resumeClosed, false, "resume must return while a deferred MCP connection is still pending");
+    assert.ok((await h.connection.agent.request(methods.agent.session.list, {})).sessions.some(session => session.sessionId === resumed.sessionId));
+    await h.connection.agent.request(methods.agent.session.close, {sessionId:resumed.sessionId});
+    await resumeMcp.heldClosed;
+
+    await writeFile(join(h.dir, "mcp.json"), JSON.stringify({mcpServers:{slow:{url:forkMcp.url,exposure:"codemode",timeout:30}}}));
+    let forkClosed = false;
+    void forkMcp.heldClosed.then(() => { forkClosed = true; });
+    const forked = await h.connection.agent.request(methods.agent.session.fork, {sessionId:source.sessionId, cwd, mcpServers:[]});
+    await forkMcp.heldRequest;
+    assert.equal(forkClosed, false, "fork must return while a deferred MCP connection is still pending");
+    assert.notEqual(forked.sessionId, source.sessionId);
+    const sessions = (await h.connection.agent.request(methods.agent.session.list, {})).sessions.map(session => session.sessionId);
+    assert.ok(sessions.includes(source.sessionId) && sessions.includes(forked.sessionId));
+    await h.connection.agent.request(methods.agent.session.close, {sessionId:forked.sessionId});
+    await forkMcp.heldClosed;
+  } finally {
+    await Promise.allSettled([resumeMcp.close(), forkMcp.close()]);
+    await h.close();
+  }
 });
 
 test("installed pi plugin tools execute through ACP and disabling removes them from new tasks", {timeout:30_000}, async () => {

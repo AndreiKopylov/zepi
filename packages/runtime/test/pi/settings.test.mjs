@@ -82,6 +82,29 @@ test("subagent settings share Markdown roles, check revisions and validate limit
   await assert.rejects(bridge.execute(policy), /changed while/);
 });
 
+test("subagent roles and policy save max thinking only for models that support it", async t => {
+  const f = await fixture(t);
+  f.config.providers["zepi-fixture"].models.push({id:"reasoner", name:"Reasoner", reasoning:true,
+    thinkingLevelMap:{off:null, minimal:null, low:null, medium:null, high:"high", xhigh:null, max:"max"}});
+  await f.put(f.target, "models.json", f.config);
+  const initial = await f.bridge.status();
+  const worker = initial.subagents.roles.find(r => r.name === "worker");
+  const role = {...worker, model:"zepi-fixture/reasoner", thinking:"max", tools:["read"]};
+  const savedWorker = (await f.bridge.execute({operation:"subagent-save", expected:null, value:role})).subagents.roles.find(r => r.name === "worker");
+  assert.equal(savedWorker.thinking, "max");
+  assert.equal((await f.bridge.status()).subagents.roles.find(r => r.name === "worker").thinking, "max");
+  assert.match(await readFile(join(f.target, "agents", "worker.md"), "utf8"), /thinking: max/);
+  const policy = {strategy:"auto", parallel:2, model:"zepi-fixture/reasoner", thinking:"max"};
+  const savedPolicy = (await f.bridge.execute({operation:"subagent-policy", expected:null, value:policy})).subagents.policy;
+  assert.equal(savedPolicy.thinking, "max");
+  assert.equal((await f.bridge.status()).subagents.policy.thinking, "max");
+  assert.equal((await f.get(f.target, "subagents.json")).thinking, "max");
+  await assert.rejects(f.bridge.execute({operation:"subagent-save", expected:savedWorker.revision, value:{...role, model:"zepi-fixture/test-model"}}), /Unsupported thinking/);
+  await assert.rejects(f.bridge.execute({operation:"subagent-policy", expected:savedPolicy.revision, value:{...policy, model:"zepi-fixture/test-model"}}), /Unsupported thinking/);
+  await assert.rejects(f.bridge.execute({operation:"subagent-policy", expected:savedPolicy.revision, value:{strategy:"auto", parallel:2, thinking:"ultra"}}), /Invalid delegation/);
+  await assert.rejects(f.bridge.execute({operation:"subagent-save", expected:savedWorker.revision, value:{...role, model:undefined, thinking:"ultra"}}), /Invalid agent thinking/);
+});
+
 test("defaults roundtrip uses pi model validation and preserves unrelated settings", async t => {
   const f=await fixture(t);
   const result=await f.bridge.execute({operation:"defaults",provider:"zepi-fixture",model:"test-model",thinking:"off"});

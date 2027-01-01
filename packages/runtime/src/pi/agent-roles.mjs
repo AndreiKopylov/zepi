@@ -32,7 +32,7 @@ export function parseAgentRole(source) {
   }
   if (selected.includes("inherit") && selected.length !== 1) throw new RoleError("Use inherit alone or choose explicit tools.");
   if (f.model !== undefined && (typeof f.model !== "string" || !f.model.trim())) throw new RoleError("Agent model must be a configured provider/model ID.");
-  if (f.thinking !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(f.thinking)) throw new RoleError("Invalid agent thinking level.");
+  if (f.thinking !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(f.thinking)) throw new RoleError("Invalid agent thinking level.");
   if (f.enabled !== undefined && typeof f.enabled !== "boolean") throw new RoleError("Invalid agent enabled flag.");
   if (!body.trim()) throw new RoleError("Agent instructions are required below the frontmatter.");
   return {...(f.enabled === false ? {enabled:false} : {}), name: f.name, description: f.description, tools: [...new Set(selected)], model: f.model,
@@ -95,7 +95,7 @@ function policy(value) {
   const {strategy, parallel, model, thinking} = value;
   if (!['off','manual','auto','proactive'].includes(strategy) || !Number.isInteger(parallel) || parallel < 1 || parallel > 4 ||
       (model !== undefined && (typeof model !== 'string' || !model.trim())) ||
-      (thinking !== undefined && !['off','minimal','low','medium','high','xhigh'].includes(thinking))) {
+      (thinking !== undefined && !['off','minimal','low','medium','high','xhigh','max'].includes(thinking))) {
     throw new RoleError('Invalid delegation settings.');
   }
   return {strategy, parallel, model, thinking};

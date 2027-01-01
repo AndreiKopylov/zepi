@@ -4,7 +4,7 @@ export interface AgentRole {
   tools: string[];
   enabled?: boolean;
   model?: string;
-  thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   systemPrompt: string;
 }
 export const zepiDefaultTools: string[];

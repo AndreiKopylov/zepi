@@ -4,6 +4,16 @@ All notable changes to Zepi are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions use
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Paste blocks of spreadsheet cells at the top-left corner of the selection regardless of drag direction.
+- Prevent a crash when copying text from a presentation with no slides.
+- Ignore stale search results in Word documents and slides and refresh matches when reopening search or reloading the file.
+- Allow subagent roles and delegation settings to use `max` thinking on supported models.
+- Resume and fork sessions without waiting for deferred MCP connections.
+
 ## [0.0.22] - 2026-12-31
 
 ### Changed

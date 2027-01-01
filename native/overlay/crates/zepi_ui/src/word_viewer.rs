@@ -310,6 +310,7 @@ pub struct WordView {
     search_query: String,
     hits: Vec<Hit>,
     hit_ix: usize,
+    search_gen: u32,
     scroll: ScrollHandle,
     _watch_task: Option<Task<()>>,
     reload_again: bool,
@@ -387,6 +388,7 @@ impl WordView {
             search_query: String::new(),
             hits: Vec::new(),
             hit_ix: 0,
+            search_gen: 0,
             scroll: ScrollHandle::default(),
             _watch_task: None,
             reload_again: false,
@@ -499,6 +501,9 @@ impl WordView {
                         this.hits.clear();
                         this.hit_ix = 0;
                         this.ensure_visible(cx);
+                        if this.search_open {
+                            this.recompute_matches(cx);
+                        }
                         cx.notify();
                     }
                     Ok(_) => again = true,
@@ -683,6 +688,8 @@ impl WordView {
     }
 
     fn recompute_matches(&mut self, cx: &mut Context<Self>) {
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let generation = self.search_gen;
         let query = self.search_query.trim().to_lowercase();
         self.hits.clear();
         self.hit_ix = 0;
@@ -696,8 +703,7 @@ impl WordView {
             cx.notify();
             return;
         }
-        let view = cx.entity();
-        cx.spawn(async move |_this, cx| {
+        cx.spawn(async move |this, cx| {
             let hits = cx
                 .background_executor()
                 .spawn(async move {
@@ -755,17 +761,21 @@ impl WordView {
                   })
                 })
                 .await;
-            let _ = view.update(cx, |this, cx| {
-                this.hits = hits;
-                this.hit_ix = 0;
-                if !this.hits.is_empty() {
-                    let first = this.hits[0].slide;
-                    this.scroll_to_slide(first, cx);
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.finish_matches(generation, hits, cx));
         })
         .detach();
+    }
+
+    fn finish_matches(&mut self, generation: u32, hits: Vec<Hit>, cx: &mut Context<Self>) {
+        if self.search_gen != generation || !self.search_open {
+            return;
+        }
+        self.hits = hits;
+        self.hit_ix = 0;
+        if let Some(first) = self.hits.first().map(|hit| hit.slide) {
+            self.scroll_to_slide(first, cx);
+        }
+        cx.notify();
     }
 
     fn create_search_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -809,6 +819,9 @@ impl WordView {
             }
             return;
         }
+        if self.slide_count(cx) == 0 {
+            return;
+        }
 
         let slide = self.center_slide(cx);
         let blocks = self.blocks_for(slide, cx);
@@ -825,9 +838,13 @@ impl WordView {
     }
 
     pub fn deploy_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = !self.search_open;
         self.search_open = true;
         if self.search_editor.is_none() {
             self.create_search_editor(window, cx);
+        }
+        if opening {
+            self.recompute_matches(cx);
         }
         self.focus_search_on_render = true;
         cx.notify();
@@ -1599,11 +1616,10 @@ impl gpui::Render for WordView {
                         let view = view.clone();
                         move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| {
-                                this.search_open = !this.search_open;
-                                if !this.search_open {
-                                    this.hits.clear();
-                                }
                                 if this.search_open {
+                                    this.search_open = false;
+                                    this.hits.clear();
+                                } else {
                                     this.deploy_search(window, cx);
                                 }
                                 cx.notify();
@@ -1825,11 +1841,10 @@ impl gpui::Render for WordView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSearch, window, cx| {
-                this.search_open = !this.search_open;
-                if !this.search_open {
-                    this.hits.clear();
-                }
                 if this.search_open {
+                    this.search_open = false;
+                    this.hits.clear();
+                } else {
                     this.deploy_search(window, cx);
                 }
                 cx.notify();
@@ -1942,3 +1957,106 @@ mod persistence {
 }
 
 use persistence::WordViewerDb;
+
+#[cfg(test)]
+mod tests {
+    use super::{Hit, WordItem, WordView};
+    use gpui::{AppContext, TestAppContext, point, px};
+    use project::{ProjectPath, WorktreeId};
+    use std::path::PathBuf;
+    use util::rel_path::RelPath;
+
+    #[gpui::test]
+    fn stale_search_results_do_not_touch_hits(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let item = cx.update(|_, cx| {
+            cx.new(|_| WordItem {
+                path: ProjectPath {
+                    worktree_id: WorktreeId::from_usize(0),
+                    path: RelPath::from_unix_str("doc.docx").unwrap().into(),
+                },
+                entry_id: None,
+                abs_path: PathBuf::from("doc.docx"),
+                doc: None,
+                layout: None,
+                import_error: None,
+                loaded_stamp: None,
+            })
+        });
+        let view = cx.update(|_, cx| {
+            cx.new(|cx| WordView {
+                item,
+                focus_handle: cx.focus_handle(),
+                zoom: 1.0,
+                cache: Default::default(),
+                order: Vec::new(),
+                pending: Vec::new(),
+                blocks: Default::default(),
+                region: None,
+                pan: None,
+                thumb_drag: None,
+                scroll_reveal_until: None,
+                scroll_timer_armed: false,
+                last_offset: point(px(0.), px(0.)),
+                search_open: true,
+                search_editor: None,
+                page_editor: None,
+                focus_page_on_render: false,
+                focus_search_on_render: false,
+                focus_on_first_render: false,
+                search_query: String::new(),
+                hits: Vec::new(),
+                hit_ix: 0,
+                search_gen: 0,
+                scroll: Default::default(),
+                _watch_task: None,
+                reload_again: false,
+                stale: Default::default(),
+                raster_gen: 0,
+                image_tag: 0,
+                scale: 1.0,
+            })
+        });
+        let hit = |slide| vec![Hit { slide, x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }];
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), px(-7.)));
+                this.recompute_matches(cx);
+                assert_eq!(this.search_gen, 1);
+                this.finish_matches(0, hit(2), cx);
+                assert!(this.hits.is_empty());
+
+                this.search_query = "stay".into();
+                this.recompute_matches(cx);
+                assert_eq!(this.search_gen, 2);
+                this.finish_matches(1, hit(2), cx);
+                assert!(this.hits.is_empty());
+
+                this.search_open = false;
+                this.finish_matches(2, hit(2), cx);
+                assert!(this.hits.is_empty());
+                assert_eq!(this.scroll.offset().y, px(-7.));
+
+                this.search_open = true;
+                this.recompute_matches(cx);
+                assert_eq!(this.search_gen, 3);
+                this.finish_matches(2, hit(2), cx);
+                assert!(this.hits.is_empty());
+                assert_eq!(this.scroll.offset().y, px(-7.));
+
+                this.finish_matches(3, hit(3), cx);
+                assert_eq!(this.hits[0].slide, 3);
+                assert_eq!(this.hit_ix, 0);
+                let scrolled = this.scroll.offset().y;
+                assert_ne!(scrolled, px(-7.));
+
+                this.recompute_matches(cx);
+                assert_eq!(this.search_gen, 4);
+                assert!(this.hits.is_empty());
+                this.finish_matches(3, hit(2), cx);
+                assert!(this.hits.is_empty());
+                assert_eq!(this.scroll.offset().y, scrolled);
+            });
+        });
+    }
+}
