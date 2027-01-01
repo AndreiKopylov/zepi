@@ -52,37 +52,39 @@ zepi/
 
 ## Build, run, test
 
-```bat
-npm ci
-python scripts\native.py prepare   :: REQUIRED after any native/overlay change
-win-build.cmd                       :: ZEPI_JOBS=6 keeps the desktop responsive; raise for
-                                    :: unattended builds only (10+ freezes the UI on 16 cores)
-                                    :: dev builds emit line-tables-only PDB (fast rustc/link);
-                                    :: ZEPI_DEBUG=full restores full debug info (one-off full rebuild);
-                                    :: workspace crates build incremental, deps go through sccache
-                                    :: (auto-on; ZEPI_INCREMENTAL=0 / ZEPI_NO_SCCACHE=1 to disable);
-                                    :: warm rebuild after a small overlay edit: ~3-4 min (project included);
-                                    :: per-build timing report lands in <target>\cargo-timings\cargo-timing.html
-scripts\win-build-bg.cmd             :: background full build: affinity 0x3FF + below-normal priority
-                                    :: (desktop stays responsive; log in .local\zbuild.log)
-scripts\win-check.cmd [crate]       :: fast inner loop: link-free type-check (defaults to whole zed)
-scripts\build-agent.cmd             :: agent.exe (bun); needed after packages/acp|runtime changes
-scripts\win-run.py                 :: run with seeded configs
-scripts\prune-deps.ps1             :: trims zepi-build artifacts older than 7 days (-DryRun, -Days);
-                                   :: run it by hand when disk runs low
-scripts\build-installer.ps1        :: builds release binaries and packages matching Setup and ZIP
-```
+First build: follow [docs/BUILD.md](docs/BUILD.md#first-build) from the repository root, including
+the separate ACP and runtime installs, `native.py fetch`, WebRTC and the MSVC shim.
+`win-build.cmd` builds offline. `prepare` does not replace `fetch`.
+
+After setup, run only the commands needed for the change, with user approval:
+
+| PowerShell (repo root) | When to use it |
+| --- | --- |
+| `python scripts\native.py prepare` | After changes to `native/overlay` or `native/removed-paths.json` |
+| `.\win-build.cmd` | Foreground build (default `ZEPI_JOBS=6`) |
+| `.\scripts\win-build-bg.cmd` | Background build (default `ZEPI_BG_JOBS=10`, affinity `0x3FF`, below-normal priority); log in `.local\zbuild.log` |
+| `.\scripts\win-check.cmd` | Link-free type-check of Zed; optionally pass a crate name (default `ZEPI_JOBS=12`) |
+| `.\scripts\win-test-zepiui.cmd` | `zepi_ui` unit tests (default `ZEPI_JOBS=12`; first build ~40 min) |
+| `.\scripts\build-agent.cmd` | Rebuild `agent.exe` after ACP or runtime changes |
+| `python scripts\win-run.py` | Run with seeded configs |
+| `.\scripts\prune-deps.ps1 -DryRun` | Preview cleanup of artifacts older than 7 days (`-Days`) |
+| `.\scripts\build-installer.ps1` | Build release binaries and package matching Setup and ZIP |
+
+Dev builds emit line-tables-only PDBs. `ZEPI_DEBUG=full` restores full debug info (one-off full
+rebuild). Workspace crates build incrementally; dependencies use sccache when available
+(`ZEPI_INCREMENTAL=0` / `ZEPI_NO_SCCACHE=1` to disable). A warm rebuild after a small overlay
+edit takes ~3-4 min. See `<target>\cargo-timings\cargo-timing.html` for per-build timings.
 
 - TS tests: `npm run test:acp` (clean env: unset OPENCODE_API_KEY), types: `npm run check`.
 - Vendor tests: `cargo test` inside `native/overlay/vendor/gridcraft` (own workspace, fast).
-- zepi_ui has `#[cfg(test)]` units; first run builds the Zed dev chain (~40 min), run on demand.
 - After medium or large changes, offer to run `npm run smoke -- --root <bundle>` (`--full` adds
   settings, extensions, ownership, codemode, errors, MCP and editor files). Only after a build and approval.
-  The smoke needs a **dev bundle**: `deploy-bundle.ps1` mirrors `packages/{acp,runtime}/node_modules`
-  via `sync-acp-modules.ps1` and copies both test trees and `packages/acp/adapter`; suites run with `bun test`
-  like `test:acp` (node/tsx trips on one fixture subtest). The smoke fails fast (exit 2) on an
-  installer-style root: the shipped product carries no packages node_modules and runs
-  settings/extensions as `agent.exe` subcommands, so only a dev deploy is smoke-checkable.
+  Use a dedicated **dev bundle**, never the installed application. The local, untracked
+  `scripts\deploy-bundle.ps1` is not part of a fresh clone or worktree. If available, follow
+  [Runtime and dev bundles](docs/BUILD.md#runtime-and-dev-bundles). It mirrors
+  `packages/{acp,runtime}/node_modules` via `sync-acp-modules.ps1` and copies both test trees
+  and `packages/acp/adapter`. Suites run with `bun test` like `test:acp` (node/tsx trips on
+  one fixture subtest). Smoke exits with code 2 on an installer-style root.
 
 ## Conventions
 
@@ -97,27 +99,30 @@ scripts\build-installer.ps1        :: builds release binaries and packages match
 
 ## Gotchas (verified the hard way)
 
-- Without `native.py prepare`, cargo builds the STALE overlay from `.local/upstream/zed`;
-  `win-build.cmd` and `win-check.cmd` now abort on an overlay stamp mismatch (`native.py guard`),
-  so it fails loudly instead of shipping a binary without the change.
-- ZEPI_JOBS=6 is a desktop-responsiveness limit, not a memory one (line-tables-only uses much
-  less RAM). 12 was fatal under debug=full; 10+ saturates all cores and freezes Windows.
+- Cargo builds from `.local/upstream/zed`, not `native/overlay`. Run `native.py prepare` after
+  changing `native/overlay` or `native/removed-paths.json`. `native.py guard` checks the Zed pin
+  and overlay stamp, **not** `removedSha256`. For a new Zed pin, follow [Build and run](docs/BUILD.md#build-and-run).
+- Keep foreground builds at `ZEPI_JOBS=6` for desktop responsiveness, not memory. On 16 cores,
+  10+ unrestricted jobs froze Windows; 12 was fatal under `debug=full`. The background script
+  sets `ZEPI_JOBS` from `ZEPI_BG_JOBS` and limits CPU affinity. Check and test defaults are separate.
 - zepi-build/release-fast/deps grows without bound across zed.json pin bumps and profile
   switches (cargo never deletes superseded artifacts). Run `scripts\prune-deps.ps1` by hand when
   disk runs low: it deletes deps, build and incremental artifacts older than a week plus old
   cargo-timings; the next build recreates anything still needed (Nov 2026: ~35 GB by hand, then
   ~24 GB by the script).
 - `default-windows.json` is JSONC with comments; `json.load` is not a validity check.
-- A new office hotkey touches three places: overlay keymap, the seed in
-  `zepi_runtime::prepare_settings`, and the live user keymap.json of existing profiles.
+- For a new office hotkey, update the overlay keymap and the seed in `zepi_runtime::prepare_settings`.
+  The seed only creates `config/keymap.json` if missing. Never edit an existing user profile or
+  replace installed binaries without separate user approval.
 - Bundle sync only via `robocopy /XJ` (symlink packages/runtime/node_modules/zepi recurses);
   in Git Bash double the slashes (`//MIR //XJ`).
 - Smoke vs installer layout: `build-installer.ps1` cuts packages node_modules, `acp/{adapter,test}`
   and `runtime/bin/pi-{settings,extensions}.mjs` on purpose (agent.exe subcommands replace them);
   never "fix" a missing-node_modules failure on a shipped bundle by syncing repo node_modules into
   it — run the smoke against a dev deploy instead.
-- Installed bundle state lives in `%LOCALAPPDATA%\Zepi\{zed,pi}`; a dev build with an
-  `zepi-root.txt` marker next to the exe keeps state next to the exe.
+- A dev bundle is not automatically isolated. With `zepi-root.txt` beside the exe, state lives
+  there in `.zed` and `.pi\agent`. Without it, even a dev bundle uses `%LOCALAPPDATA%\Zepi\{zed,pi}`
+  like the installed application.
 - After manually replacing an installed exe, check `icacls <exe>` for a Low integrity label,
   especially when copying via `C:\temp`. A Low-labeled `zepi.exe` runs Zepi and its agent at Low
   integrity, preventing writes to the normal user profile and causing `EPERM` on the extensions
@@ -136,9 +141,10 @@ scripts\build-installer.ps1        :: builds release binaries and packages match
 - The gridcraft streaming parser must not charge nodes inside split (streamed) elements against
   its kept-node budget, or big sheets get flagged damaged and lose `<cols>`.
 - xlsx font sizes are points: render at pt * 4/3 px, else text fits differently than in Excel.
-- wordcraft vendor carries a local patch (scripts/wordcraft-local-patches/wordcraft-local.patch):
-  reapply it after any vendor update; rationale and Word measurements live in the team wiki
-  (7-zepi/патчи-wordcraft).
+- When updating vendored gridcraft or wordcraft, reapply the matching local patch:
+  `scripts/gridcraft-local-patches/gridcraft-local.patch` (XLSX rich text) or
+  `scripts/wordcraft-local-patches/wordcraft-local.patch`. Word measurements and rationale
+  live in the team wiki (7-zepi/патчи-wordcraft).
 - browse relay bakes OPENCODE_BROWSER_TOOLS at startup: changing tools mode needs `browse restart`
   with the env (ensureRelayMode); a dead relay is revived on session start with a restart backoff.
 - Updating browse while running hits EBUSY on browse.exe: stopBrowse (taskkill) before copying.
